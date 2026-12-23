@@ -8,8 +8,8 @@ android {
         applicationId = "com.hieloeterno.bogota"
         minSdk = 26
         targetSdk = 34
-        versionCode = 101
-        versionName = "1.0.1"
+        versionCode = 102
+        versionName = "1.1.0"
     }
 
     // La firma sale de los secretos de GitHub: así cada versión se instala encima de la anterior.

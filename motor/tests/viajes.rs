@@ -31,3 +31,20 @@ fn pos(red: &Red, p: usize, u: f64) -> (f64, f64) { let pt = &red.pats[p]; let j
     err.sort_by(f64::total_cmp); tarde_sube.sort_by(f64::total_cmp); println!("{hechos} viajes: subió {subio} avisó {avisos} bajó {bajo} llegó {llego} falsos {falsos}; error de llegada a mitad p50 {:.1} p90 {:.1} min; tarda en notar {:.0}/{:.0} s", err[err.len() / 2], err[err.len() * 9 / 10], tarde_sube[tarde_sube.len() / 2], tarde_sube[tarde_sube.len() * 9 / 10]);
     assert!(subio >= 56 && avisos >= 56 && llego >= 56 && falsos <= 1);
 }
+
+#[test] fn avisa_que_ya_viene() {
+    let red = red(); let mut r = Azar(5); let (mut n, mut bien, mut vivos) = (0, 0, 0);
+    while n < 40 {
+        let mut s = || { let i = (r.n() * red.sx.len() as f64) as usize % red.sx.len(); (red.sx[i], red.sz[i]) }; let (a, b) = (s(), s()); let seg = 25000.0 + r.n() * 40000.0; let o = opciones(&red, a, b, seg, 5);
+        let Some((p, i, de, a_)) = o.first().and_then(|o| o.tramos.iter().find_map(|t| if let Tramo::Bus { p, i, de, a, .. } = *t { Some((p, i, de, a)) } else { None })) else { continue }; n += 1;
+        let plan = json!({ "tramos": [{ "p": p, "i": i, "de": de, "a": a_ }], "destino": { "n": "B", "x": b.0, "z": b.1 }, "fin": seg, "avisar": 2 }); let pt = &red.pats[p]; let q = (red.sx[pt.s[de]], red.sz[pt.s[de]]);
+        for vivo in [false, true] {
+            let mut v = Viaje::nuevo(&red, &plan, seg).unwrap(); let mut t = seg; let real = seg + 700.0; let mut ev = vec![]; let mut bus = 0.0;
+            // quieto en la parada hasta que pasa el bus; en vivo llega a otra hora que el horario
+            for k in 0..1500 { t += 3.0; if vivo && k % 60 == 0 { v.en_vivo(t, vec![real, real + 900.0]); } let e: serde_json::Value = v.paso(&red, t, Some(Punto { x: q.0, z: q.1, prec: 0.012, vel: 0.1 })); if let Some(h) = e["bus"].as_f64() { bus = h; } if let Some(x @ ("viene" | "llega")) = e["evento"].as_str() { ev.push((x.to_string(), bus - t, e["vivo"] == true)); if x == "llega" { break; } } }
+            let l = ev.last().cloned(); let ok = l.as_ref().is_some_and(|l| l.0 == "llega" && l.1 <= 40.0 && l.1 > 0.0 && l.2 == vivo) && ev.iter().filter(|e| e.0 == "viene").all(|e| e.1 <= 180.0 && e.1 > 50.0) && (!vivo || (ev.len() == 2 && (t - real).abs() < 45.0));
+            if ok { if vivo { vivos += 1 } else { bien += 1 } } else { println!("raro vivo={vivo} {ev:?}"); }
+        }
+    }
+    println!("{n} esperas: con horario {bien}, en vivo {vivos}"); assert!(bien >= 36 && vivos == n);
+}

@@ -11,6 +11,7 @@ pub struct Punto { pub x: f64, pub z: f64, pub prec: f64, pub vel: f64 }
 pub struct Viaje {
     piernas: Vec<Pierna>, destino: (f64, f64), nombre: String, plan_fin: f64, avisar: usize,
     n: usize, pub fase: Fase, s: f64, ult: Option<(f64, Punto)>, hist: VecDeque<(f64, f64)>, cuenta: usize, quieto: usize, fuera: f64, avisado: u8, t_sube: f64, inicio: f64,
+    vivo: Option<(f64, Vec<f64>)>, viene: (f64, u8, f64),
 }
 
 impl Pierna {
@@ -45,18 +46,26 @@ impl Viaje {
         for t in plan["tramos"].as_array().ok_or("sin tramos")? { let (p, i, de, a) = (u(t, "p")?, u(t, "i")?, u(t, "de")?, u(t, "a")?); if p >= red.pats.len() || a >= red.pats[p].s.len() || de >= a { return Err("tramo que no existe".into()); } piernas.push(Pierna::nueva(red, p, i, de, a)); }
         let d = &plan["destino"]; let destino = (d["x"].as_f64().ok_or("sin destino")?, d["z"].as_f64().ok_or("sin destino")?);
         let fase = if piernas.is_empty() { Fase::Final } else { Fase::Camina };
-        Ok(Viaje { piernas, destino, nombre: d["n"].as_str().unwrap_or("tu destino").to_string(), plan_fin: plan["fin"].as_f64().unwrap_or(0.0), avisar: plan["avisar"].as_u64().unwrap_or(2) as usize, n: 0, fase, s: 0.0, ult: None, hist: VecDeque::new(), cuenta: 0, quieto: 0, fuera: 0.0, avisado: 0, t_sube: 0.0, inicio: ahora })
+        Ok(Viaje { piernas, destino, nombre: d["n"].as_str().unwrap_or("tu destino").to_string(), plan_fin: plan["fin"].as_f64().unwrap_or(0.0), avisar: plan["avisar"].as_u64().unwrap_or(2) as usize, n: 0, fase, s: 0.0, ult: None, hist: VecDeque::new(), cuenta: 0, quieto: 0, fuera: 0.0, avisado: 0, t_sube: 0.0, inicio: ahora, vivo: None, viene: (-1e9, 0, -1e9) })
     }
     #[doc(hidden)] pub fn mira(&self, x: f64, z: f64) -> (Fase, usize, f64, (f64, f64), f64) { (self.fase, self.cuenta, self.s, self.piernas[self.n].proyecta(x, z, 0.0, 0.1, 2.5), self.piernas[self.n].fin()) }
     pub fn avisar(&mut self, n: usize) { self.avisar = n.max(1); }
     fn sube(&mut self, t: f64, s: f64) { self.fase = Fase::Abordo; self.s = s; self.t_sube = t; self.hist.clear(); self.hist.push_back((t, s)); self.avisado = 0; self.fuera = 0.0; self.quieto = 0; }
-    fn baja(&mut self) { self.n += 1; self.cuenta = 0; self.hist.clear(); self.avisado = 0; self.s = 0.0; self.fase = if self.n < self.piernas.len() { Fase::Camina } else { Fase::Final }; }
+    fn baja(&mut self) { self.n += 1; self.vivo = None; self.viene = (-1e9, 0, -1e9); self.cuenta = 0; self.hist.clear(); self.avisado = 0; self.s = 0.0; self.fase = if self.n < self.piernas.len() { Fase::Camina } else { Fase::Final }; }
     /// Botones de la burbuja: "subi", "baje", "nosubi", "llegue".
     pub fn manual(&mut self, que: &str, t: f64) { match (que, self.fase) {
         ("subi", Fase::Camina | Fase::Espera) => { let q = &self.piernas[self.n]; let s = self.ult.map(|(_, g)| q.proyecta(g.x, g.z, 0.0, 1.0, 1.0)).filter(|m| m.1 < 0.12).map_or(0.0, |m| m.0); self.sube(t, s); }
         ("baje", Fase::Abordo) => self.baja(), ("nosubi", Fase::Abordo) => { self.fase = Fase::Espera; self.cuenta = 0; self.hist.clear(); } ("llegue", _) => self.fase = Fase::Llego, _ => {} } }
     /// Siguiente bus del horario en la parada donde se sube.
     fn pasa(&self, red: &Red, n: usize, desde: f64) -> Option<(f64, f64)> { let q = &self.piernas[n]; let pt = &red.pats[q.p]; let v = &pt.v[red.dia]; let i = (0..v.s.len()).filter(|&i| v.hora(i, pt.a[q.de]) >= desde).min_by(|&x, &y| v.hora(x, pt.a[q.de]).total_cmp(&v.hora(y, pt.a[q.de])))?; Some((v.hora(i, pt.a[q.de]), v.hora(i, pt.a[q.a]))) }
+    /// Horas leídas en vivo para la parada donde esperas. Valen 7 minutos; después vuelve el horario.
+    pub fn en_vivo(&mut self, t: f64, mut horas: Vec<f64>) { horas.retain(|h| h.is_finite() && *h > t - 60.0 && *h < t + 7200.0); horas.sort_by(f64::total_cmp); self.vivo = if horas.is_empty() { None } else { Some((t, horas)) }; }
+    /// Próximo bus: (pasa, te deja, los que siguen, si es en vivo).
+    fn proximo(&self, red: &Red, t: f64, desde: f64) -> Option<(f64, f64, Vec<f64>, bool)> {
+        let luego = |h: f64| (0..3).scan(h, |x, _| { let y = self.pasa(red, self.n, *x + 1.0)?; *x = y.0; Some(y.0) }).collect::<Vec<_>>();
+        if let Some((r, v)) = &self.vivo { if t - r < 420.0 { let k = v.partition_point(|&h| h < desde); if let Some(&h) = v.get(k) { let q = &self.piernas[self.n]; let a = &red.pats[q.p].a; let dur = self.pasa(red, self.n, desde).map_or(a[q.a] - a[q.de], |(x, y)| y - x); let mut s = v[k + 1..].to_vec(); if s.is_empty() { s = luego(h + 60.0); } return Some((h, h + dur, s, true)); } } }
+        self.pasa(red, self.n, desde).map(|(h, l)| (h, l, luego(h), false))
+    }
     fn parada(&self, red: &Red, j: usize) -> (f64, f64) { let q = &self.piernas[self.n]; let s = red.pats[q.p].s[j]; (red.sx[s], red.sz[s]) }
 
     pub fn paso(&mut self, red: &Red, t: f64, gps: Option<Punto>) -> Value {
@@ -88,7 +97,17 @@ impl Viaje {
                 if self.quieto >= 9 || (self.quieto >= 3 && lat.is_some_and(|l| l > 0.03)) || (self.avisado >= 2 && self.fuera > 0.0 && vel < 2.2 && t - self.fuera > 15.0) { self.baja(); ev = Some(if self.fase == Fase::Camina { "transbordo" } else { "final" }); } }
         }
         if let (Fase::Final, Some(g)) = (self.fase, nueva) { if (g.x - self.destino.0).hypot(g.z - self.destino.1) < 0.045 + g.prec.min(0.03) { self.fase = Fase::Llego; ev = Some("llegaste"); } }
-        self.estado(red, t, ev, sin, vel, pos)
+        let mut o = self.estado(red, t, ev, sin, vel, pos);
+        // aviso de que ya viene: a 3 minutos, y otra vez cuando está por llegar si ya estás en la parada
+        if let (Fase::Camina | Fase::Espera, Some(h)) = (self.fase, o["bus"].as_f64()) {
+            if (h - self.viene.0).abs() > 90.0 { self.viene.1 = 0; }
+            self.viene.0 = h; let d = h - t;
+            if ev.is_none() && self.cuenta == 0 {
+                if self.fase == Fase::Espera && d <= 40.0 && self.viene.1 < 2 { self.viene.1 = 2; self.viene.2 = t; o["evento"] = json!("llega"); }
+                else if d <= 180.0 && d > 50.0 && self.viene.1 < 1 && t - self.viene.2 > 240.0 { self.viene.1 = 1; self.viene.2 = t; o["evento"] = json!("viene"); }
+            }
+        }
+        o
     }
     fn faltan(&self) -> usize { let q = &self.piernas[self.n]; (1..=q.a - q.de).filter(|&j| q.par[j] > self.s + 0.025).count() }
     /// Cuánto más lento (o rápido) va el bus que su horario en los últimos minutos.
@@ -99,7 +118,8 @@ impl Viaje {
         match self.fase {
             Fase::Camina | Fase::Espera => { let q = &self.piernas[self.n]; let pt = &red.pats[q.p]; let (px, pz) = self.parada(red, q.de); let d = pos.map(|g| (g.x - px).hypot(g.z - pz)); let w = if self.fase == Fase::Espera { 0.0 } else { d.unwrap_or(0.0) * PIE };
                 o["fase"] = json!(if self.fase == Fase::Camina { "camina" } else { "espera" }); o["metros"] = json!(d.map(|d| (d * 1250.0).round())); o["sube"] = json!(nom(pt.s[q.de])); o["baja"] = json!(nom(pt.s[q.a])); o["paradas"] = json!(q.a - q.de); o["pregunta"] = json!(self.cuenta > 0);
-                match self.pasa(red, self.n, t + w - 20.0) { Some((h, l)) => { o["bus"] = json!(h); let k = (0..3).scan(h, |x, _| { let y = self.pasa(red, self.n, *x + 1.0)?; *x = y.0; Some(y.0) }).collect::<Vec<_>>(); o["luego"] = json!(k); eta = l; } None => { o["bus"] = Value::Null; eta = f64::NAN; } } desde += 1; }
+                o["sube_x"] = json!(px); o["sube_z"] = json!(pz);
+                match self.proximo(red, t, t + w - 20.0) { Some((h, l, k, vivo)) => { o["bus"] = json!(h); o["luego"] = json!(k); o["vivo"] = json!(vivo); eta = l; } None => { o["bus"] = Value::Null; eta = f64::NAN; } } desde += 1; }
             Fase::Abordo => { let q = &self.piernas[self.n]; let pt = &red.pats[q.p]; let f = self.faltan(); let (r, kmh) = self.ritmo(); let resto = (q.u[q.s.partition_point(|&v| v < q.fin()).min(q.u.len() - 1)] - q.u_en(self.s)).max(0.0); eta = t + resto * r;
                 let prog = (q.u_en(q.fin()) / 3600.0).max(1e-3); let vh = q.fin() / prog;
                 o["fase"] = json!("abordo"); o["faltan"] = json!(f); o["paradas"] = json!(q.a - q.de); o["baja"] = json!(nom(pt.s[q.a])); o["prox"] = json!(nom(pt.s[(q.a + 1 - f.max(1)).min(q.a)])); o["metros"] = json!(((q.fin() - self.s).max(0.0) * 1000.0).round()); o["eta_baja"] = json!(eta.round()); o["ritmo"] = json!((r * 100.0).round() / 100.0); o["kmh"] = json!(kmh.map(|v| v.round())); o["kmh_horario"] = json!(vh.round());

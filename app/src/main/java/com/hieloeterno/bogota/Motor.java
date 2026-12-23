@@ -20,6 +20,7 @@ final class Motor {
     static native String viajePaso(double segundo, boolean hay, double lat, double lon, double precision, double velocidad);
     static native void viajeManual(String que, double segundo);
     static native void viajeAvisar(int paradas);
+    static native void viajeVivo(double segundo, String horas);
     static native void viajeFin();
 
     /** Lee la red de buses una sola vez. Se puede llamar desde cualquier hilo. */

@@ -25,4 +25,5 @@ pub fn viaje_nuevo(plan: &str, seg: f64, dia: usize) -> Result<(), String> { let
 pub fn viaje_paso(seg: f64, gps: Option<[f64; 4]>) -> Result<String, String> { con(|t| { let r = t.red.as_mut().ok_or("sin red")?; let (v, d) = t.viaje.as_mut().ok_or("sin viaje")?; r.dia = *d; let g = gps.map(|g| { let (x, z) = a_xz(g[0], g[1]); Punto { x, z, prec: g[2] / 1000.0, vel: g[3] } }); Ok(v.paso(r, seg, g).to_string()) }) }
 pub fn viaje_manual(que: &str, seg: f64) -> Result<(), String> { con(|t| { t.viaje.as_mut().ok_or("sin viaje")?.0.manual(que, seg); Ok(()) }) }
 pub fn viaje_avisar(n: usize) -> Result<(), String> { con(|t| { t.viaje.as_mut().ok_or("sin viaje")?.0.avisar(n); Ok(()) }) }
+pub fn viaje_vivo(seg: f64, horas: &str) -> Result<(), String> { let h: Vec<f64> = serde_json::from_str(horas).map_err(|e| e.to_string())?; con(|t| { t.viaje.as_mut().ok_or("sin viaje")?.0.en_vivo(seg, h); Ok(()) }) }
 pub fn viaje_fin() { let _ = con(|t| { t.viaje = None; Ok(()) }); }

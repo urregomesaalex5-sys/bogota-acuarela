@@ -34,7 +34,7 @@ import org.json.JSONObject;
 /** Acompaña el viaje con la pantalla apagada: lee el GPS cada 3 segundos, le pregunta al motor y pinta burbuja y aviso. */
 public class ViajeService extends Service implements LocationListener {
     static final String EMPIEZA = "empieza", TERMINA = "termina", HACE = "hace";
-    private static final String CANAL = "viaje", CANAL_ALTO = "bajate";
+    private static final String CANAL = "viaje", CANAL_ALTO = "bajate", CANAL_VIENE = "viene";
     static volatile boolean activo;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -63,6 +63,9 @@ public class ViajeService extends Service implements LocationListener {
         NotificationChannel alto = new NotificationChannel(CANAL_ALTO, "Avisos para bajarte", NotificationManager.IMPORTANCE_HIGH);
         alto.enableVibration(false);
         n.createNotificationChannel(alto);
+        NotificationChannel vi = new NotificationChannel(CANAL_VIENE, "Ya viene tu bus", NotificationManager.IMPORTANCE_HIGH);
+        vi.enableVibration(false);
+        n.createNotificationChannel(vi);
         hilo = new HandlerThread("viaje");
         hilo.start();
         tarea = new Handler(hilo.getLooper());
@@ -158,6 +161,7 @@ public class ViajeService extends Service implements LocationListener {
         estado = e;
         String ev = e.isNull("evento") ? "" : e.optString("evento");
         if (!ev.isEmpty()) evento(ev, e);
+        confirma(e);
         if (sonando && !"abordo".equals(e.optString("fase"))) calla();
         if (burbuja != null) burbuja.pinta(e);
         String tx = resumen(e);
@@ -169,7 +173,8 @@ public class ViajeService extends Service implements LocationListener {
         String v = e.optString("ver"), b = e.optString("baja"), t = null;
         switch (ev) {
             case "espera": t = "Llegaste a la parada. Espera el " + v + "."; break;
-            case "abordo": t = "Ya vas en el " + v + ". Te bajas en " + b + ", " + (e.optInt("faltan") == 1 ? "la próxima parada." : "en " + e.optInt("faltan") + " paradas."); break;
+            case "viene": case "llega": if (Util.si(this, "viene")) t = viene(ev, e); break;
+            case "abordo": getSystemService(NotificationManager.class).cancel(3); t = "Ya vas en el " + v + ". Te bajas en " + b + ", " + (e.optInt("faltan") == 1 ? "la próxima parada." : "en " + e.optInt("faltan") + " paradas."); break;
             case "preparate": t = e.optInt("faltan") <= 1 ? "La próxima parada es la tuya." : "Faltan " + e.optInt("faltan") + " paradas. Ve alistándote."; if (Util.si(this, "alarma")) Util.vibra(this, new long[]{250, 150, 250}, false); break;
             case "bajate": t = "Bájate en la próxima: " + b + "."; alarma(t); break;
             case "pasaste": t = "Te pasaste. Bájate en la siguiente parada."; alarma(t); break;
@@ -185,6 +190,57 @@ public class ViajeService extends Service implements LocationListener {
         if (burbuja != null) burbuja.dice(t);
         if (hablaLista && Util.si(this, "voz")) voz.speak(t, TextToSpeech.QUEUE_FLUSH, null, "v");
     }
+
+    /** Aviso de que tu bus está cerca. Dice si es un bus real o solo el horario. */
+    private String viene(String ev, JSONObject e) {
+        String v = e.optString("ver");
+        boolean vivo = e.optBoolean("vivo");
+        long m = Math.max(1, Math.round((e.optDouble("bus") - e.optDouble("seg")) / 60));
+        String en = m == 1 ? "1 minuto" : m + " minutos";
+        String t = "llega".equals(ev) ? (vivo ? "Ya llega tu " + v + ". Prepárate para subir." : "Ya debería estar llegando tu " + v + ". Míralo pasar.")
+            : (vivo ? "Ya viene tu " + v + ". Llega en " + en + "." : "Según el horario, tu " + v + " pasa en " + en + ".") + ("camina".equals(e.optString("fase")) ? " Camina a " + e.optString("sube") + "." : "");
+        Util.vibra(this, "llega".equals(ev) ? new long[]{400, 150, 400, 150, 400} : new long[]{300, 150, 300}, false);
+        getSystemService(NotificationManager.class).notify(3, new Notification.Builder(this, CANAL_VIENE).setSmallIcon(R.drawable.ic_bus).setContentTitle("llega".equals(ev) ? "Llega el " + v : "Viene el " + v).setContentText(t).setAutoCancel(true).setTimeoutAfter(120_000)
+            .setContentIntent(pide("mapa", 11)).addAction(new Notification.Action.Builder(null, "Ya me subí", pide("subi", 4)).build()).build());
+        return t;
+    }
+
+    /** Si lo activaste y hay llave, confirma con los buses reales: máximo 3 lecturas por espera. */
+    private int pierna = -1, lecturas;
+    private long ultVivo;
+    private boolean leyendo;
+    private void confirma(JSONObject e) {
+        String f = e.optString("fase");
+        if (!"camina".equals(f) && !"espera".equals(f)) return;
+        if (pierna != e.optInt("pierna")) { pierna = e.optInt("pierna"); lecturas = 0; ultVivo = 0; }
+        if (leyendo || lecturas >= 3 || !Util.si(this, "viene") || !"1".equals(Util.lee(this, "vieneVivo")) || Util.lee(this, "llave").isEmpty() || e.isNull("bus") || !e.has("sube_x")) return;
+        long hoy = SystemClock.elapsedRealtime();
+        if (ultVivo > 0 && hoy - ultVivo < 150_000 || "camina".equals(f) && (e.isNull("metros") || e.optInt("metros") > 400) || e.optDouble("bus") - e.optDouble("seg") > 480) return;
+        leyendo = true;
+        lecturas++;
+        ultVivo = hoy;
+        String ruta = e.optString("ruta");
+        double lat = 4.65 - e.optDouble("sube_z") / 110.57, lon = -74.10 + e.optDouble("sube_x") / (111.32 * Math.cos(Math.toRadians(4.65)));
+        int mia = pierna;
+        new Thread(() -> {
+            JSONArray h = new JSONArray();
+            try {
+                String k = "parada-" + ruta + String.format(Locale.ROOT, "-%.4f-%.4f", lat, lon), id = Util.lee(this, k);
+                if (id.isEmpty()) {
+                    JSONObject r = datos(Nativo.consulta(this, "co/transmilenio/stops-search", new JSONObject().put("route", ruta).put("latitude", lat).put("longitude", lon).put("radius_m", 200).put("kind", "stop").put("per_page", 1).toString()));
+                    JSONObject p = r.getJSONArray("stops").optJSONObject(0);
+                    if (p != null) { id = p.getString("stop_id"); Util.pref(this).edit().putString(k, id).apply(); }
+                }
+                if (!id.isEmpty()) {
+                    JSONArray l = datos(Nativo.consulta(this, "co/transmilenio/stop-arrivals", new JSONObject().put("stop_id", id).put("route", ruta).put("limit", 5).toString())).getJSONArray("arrivals");
+                    double seg = Util.ahora();
+                    for (int i = 0; i < l.length(); i++) h.put(seg + (java.time.OffsetDateTime.parse(l.getJSONObject(i).getString("predicted_at")).toInstant().toEpochMilli() - System.currentTimeMillis()) / 1000.0);
+                }
+            } catch (Exception ignored) { }
+            ui.post(() -> { leyendo = false; if (activo && h.length() > 0 && mia == pierna) tarea.post(() -> Motor.viajeVivo(Util.ahora(), h.toString())); });
+        }, "vivo").start();
+    }
+    private static JSONObject datos(String r) throws JSONException { JSONObject o = new JSONObject(r); return o.has("data") ? o.getJSONObject("data") : o; }
 
     /** Vibra sin parar hasta que te bajes o toques la burbuja (máximo un minuto). */
     private void alarma(String t) {
@@ -257,7 +313,7 @@ public class ViajeService extends Service implements LocationListener {
         if (e == null) return "Preparando tu viaje…";
         String lle = e.has("llegada") ? " Llegas a las " + Util.hora(e.optDouble("llegada")) + "." : "";
         switch (e.optString("fase")) {
-            case "camina": case "espera": return ("espera".equals(e.optString("fase")) ? "Espera en " : "Camina a ") + e.optString("sube") + "." + (e.isNull("bus") ? " No hay más buses hoy." : " Pasa a las " + Util.hora(e.optDouble("bus")) + ".") + lle;
+            case "camina": case "espera": return ("espera".equals(e.optString("fase")) ? "Espera en " : "Camina a ") + e.optString("sube") + "." + (e.isNull("bus") ? " No hay más buses hoy." : e.optBoolean("vivo") ? " En vivo, llega a las " : " Pasa a las ") + (e.isNull("bus") ? "" : Util.hora(e.optDouble("bus")) + ".") + lle;
             case "abordo": return (e.optInt("faltan") <= 1 ? "La próxima es la tuya: " : "Faltan " + e.optInt("faltan") + " paradas para ") + e.optString("baja") + "." + (e.optBoolean("lento") ? " Hay trancón." : "") + lle;
             case "final": return "Camina hasta " + e.optString("destino") + "." + lle;
             case "llego": return "Llegaste.";

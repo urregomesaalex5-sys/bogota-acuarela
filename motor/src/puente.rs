@@ -16,3 +16,4 @@ fn entra(env: &mut JNIEnv, s: &JString) -> Result<String, String> { env.get_stri
 #[no_mangle] pub extern "system" fn Java_com_hieloeterno_bogota_Motor_viajeManual<'a>(mut env: JNIEnv<'a>, _: JClass<'a>, q: JString<'a>, seg: jdouble) { if let Ok(q) = entra(&mut env, &q) { let _ = seguro(|| api::viaje_manual(&q, seg)); } }
 #[no_mangle] pub extern "system" fn Java_com_hieloeterno_bogota_Motor_viajeAvisar<'a>(_: JNIEnv<'a>, _: JClass<'a>, n: jint) { let _ = seguro(|| api::viaje_avisar(n.max(1) as usize)); }
 #[no_mangle] pub extern "system" fn Java_com_hieloeterno_bogota_Motor_viajeFin<'a>(_: JNIEnv<'a>, _: JClass<'a>) { api::viaje_fin(); }
+#[no_mangle] pub extern "system" fn Java_com_hieloeterno_bogota_Motor_viajeVivo<'a>(mut env: JNIEnv<'a>, _: JClass<'a>, seg: jdouble, h: JString<'a>) { if let Ok(h) = entra(&mut env, &h) { let _ = seguro(|| api::viaje_vivo(seg, &h)); } }

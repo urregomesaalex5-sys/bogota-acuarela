@@ -1,2 +1,2 @@
-Mucho más liviana.
-El mapa ya no se dibuja sin parar: va despacio si no lo tocas y casi se detiene si lo dejas quieto. Si el celular se calienta, baja el ritmo solo. En Personalizar puedes escoger Ahorro, Equilibrado o Bonito.
+En cuánto llega tu bus.
+Acércate a cualquier estación o parada y verás el próximo bus y los minutos que le faltan. Tócala para ver todas las rutas. En tu viaje, el celular te avisa cuando ya viene tu bus. El mapa ahora va con la hora real.

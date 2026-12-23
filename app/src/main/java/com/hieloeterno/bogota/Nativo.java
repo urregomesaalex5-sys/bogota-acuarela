@@ -17,8 +17,8 @@ import org.json.JSONObject;
 
 /** Lo que la página del mapa le puede pedir al celular. */
 final class Nativo {
-    private static final List<String> CLAVES = Arrays.asList("llave", "voz", "alarma", "avisar", "energia");
-    private static final List<String> RUTAS = Arrays.asList("co/transmilenio/vehicles", "co/transmilenio/alerts", "co/idiger-sab/rainfall", "co/bogota-agenda/events-search", "global/web-search");
+    private static final List<String> CLAVES = Arrays.asList("llave", "voz", "alarma", "avisar", "energia", "viene", "vieneVivo");
+    private static final List<String> RUTAS = Arrays.asList("co/transmilenio/vehicles", "co/transmilenio/alerts", "co/transmilenio/stop-arrivals", "co/transmilenio/stops-search", "co/idiger-sab/rainfall", "co/bogota-agenda/events-search", "global/web-search");
     private final MainActivity a;
     private final WebView web;
     private final ExecutorService red = Executors.newFixedThreadPool(4);
@@ -51,24 +51,27 @@ final class Nativo {
     @JavascriptInterface public void croma(int id, String ruta, String cuerpo) {
         red.execute(() -> {
             String r;
-            try {
-                if (!RUTAS.contains(ruta)) throw new java.io.IOException(ruta);
-                HttpURLConnection c = (HttpURLConnection) new URL("https://api.croma.run/" + ruta + "/v1").openConnection();
-                c.setConnectTimeout(9000);
-                c.setReadTimeout(20000);
-                c.setInstanceFollowRedirects(false);
-                c.setRequestMethod("POST");
-                c.setRequestProperty("Authorization", "Bearer " + Util.lee(a, "llave"));
-                c.setRequestProperty("Content-Type", "application/json");
-                c.setDoOutput(true);
-                c.getOutputStream().write(cuerpo.getBytes(StandardCharsets.UTF_8));
-                InputStream e = c.getResponseCode() < 400 ? c.getInputStream() : c.getErrorStream();
-                r = e == null ? "{\"error\":{\"code\":\"red\"}}" : texto(e);
-                c.disconnect();
-            } catch (Exception e) { r = "{\"error\":{\"code\":\"red\"}}"; }
+            try { r = consulta(a, ruta, cuerpo); } catch (Exception e) { r = "{\"error\":{\"code\":\"red\"}}"; }
             final String q = "window.__croma&&__croma(" + id + "," + JSONObject.quote(r) + ")";
             web.post(() -> web.evaluateJavascript(q, null));
         });
+    }
+
+    static String consulta(android.content.Context x, String ruta, String cuerpo) throws java.io.IOException {
+        if (!RUTAS.contains(ruta)) throw new java.io.IOException(ruta);
+        HttpURLConnection c = (HttpURLConnection) new URL("https://api.croma.run/" + ruta + "/v1").openConnection();
+        try {
+            c.setConnectTimeout(9000);
+            c.setReadTimeout(20000);
+            c.setInstanceFollowRedirects(false);
+            c.setRequestMethod("POST");
+            c.setRequestProperty("Authorization", "Bearer " + Util.lee(x, "llave"));
+            c.setRequestProperty("Content-Type", "application/json");
+            c.setDoOutput(true);
+            c.getOutputStream().write(cuerpo.getBytes(StandardCharsets.UTF_8));
+            InputStream e = c.getResponseCode() < 400 ? c.getInputStream() : c.getErrorStream();
+            return e == null ? "{\"error\":{\"code\":\"red\"}}" : texto(e);
+        } finally { c.disconnect(); }
     }
 
     static String texto(InputStream e) throws java.io.IOException {
