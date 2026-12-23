@@ -1,0 +1,34 @@
+/* Lo que cambia cuando el mapa corre como app: motor en Rust, GPS y vibración del celular, burbuja, llave propia y actualizaciones. */
+(() => {
+  const A = window.Nativo; if (!A) return; window.enApp = true; document.documentElement.classList.add('app'); const $ = i => document.getElementById(i), P = (k, v) => v === undefined ? A.lee(k) : A.guarda(k, String(v));
+  // rutas con el motor en Rust; si todavía no cargó, sigue el de JavaScript, que da lo mismo
+  const js = Nucleo.opciones; Nucleo.opciones = (c, a, b, seg, n = 5) => { try { if (A.motorListo()) { const r = JSON.parse(A.opciones(JSON.stringify({ a: [a.x, a.z], b: [b.x, b.z], seg, dia: c.dia, n, trancones: c.trancones.map(t => [t.x, t.z, t.f || 2.6]) }))); if (Array.isArray(r)) return r; } } catch { } return js(c, a, b, seg, n); };
+  navigator.vibrate = p => { A.vibra(JSON.stringify([].concat(p))); return true; };
+  // mismos nombres que en Claude, pero con la llave de Croma de cada quien
+  const RUTA = { transmilenio_vehicles: 'co/transmilenio/vehicles', transmilenio_alerts: 'co/transmilenio/alerts', idiger_sab_rainfall: 'co/idiger-sab/rainfall', bogota_agenda_events_search: 'co/bogota-agenda/events-search', web_search: 'global/web-search' }, espera = new Map(); let id = 0;
+  window.__croma = (i, txt) => { const q = espera.get(i); if (!q) return; espera.delete(i); let r; try { r = JSON.parse(txt); } catch { r = { error: { code: 'red' } }; } r.error ? q[1](Object.assign(Error(r.error.message || 'red'), { code: r.error.code })) : q[0]({ payload: r.data ?? r }); };
+  window.claude = { use: async () => P('llave') ? { callTool: (_, n, a) => new Promise((ok, no) => { if (!RUTA[n]) return no(Error(n)); espera.set(++id, [ok, no]); A.croma(id, RUTA[n], JSON.stringify(a || {})); }) } : null };
+
+  const ESP = setInterval(() => { if (!window.__sim) return; clearInterval(ESP); listo(window.__sim); }, 120);
+  function listo(S) {
+    const hoja = document.createElement('div'); hoja.innerHTML = `<h2>La app</h2><div class="aj">
+<label for="apV">Voz en el viaje</label><input type="checkbox" id="apV"><label for="apA">Vibrar al bajarte</label><input type="checkbox" id="apA">
+<label for="apN">Avisarme antes</label><select id="apN"><option value="1">1 parada</option><option value="2">2 paradas</option><option value="3">3 paradas</option></select></div>
+<h2>Datos en vivo</h2><p class="nota">Buses en vivo y novedades usan tu propia llave de Croma. La gratis trae 1.500 créditos al mes: cada lectura de buses gasta 10 y leer novedades, 51.</p><div class="fila2"><input id="apK" type="password" autocomplete="off" placeholder="Pega tu llave aquí" aria-label="Llave de Croma"><button class="b" id="apG">Guardar</button></div><button class="b" id="apC" style="width:100%">Sacar una llave gratis</button><p class="nota" id="apKr" style="margin-top:8px"></p>
+<h2>Versión</h2><p class="nota" id="apVer"></p><button class="b" id="apU" style="width:100%">Buscar actualización</button>`; document.querySelector('.aj').parentElement.append(hoja);
+    $('apV').checked = P('voz') !== '0'; $('apV').onchange = e => P('voz', e.target.checked ? 1 : 0); $('apA').checked = P('alarma') !== '0'; $('apA').onchange = e => P('alarma', e.target.checked ? 1 : 0); $('apN').value = P('avisar') || '2'; $('apN').onchange = e => P('avisar', e.target.value);
+    const llave = () => { $('apKr').textContent = P('llave') ? 'Llave guardada en este celular.' : 'Sin llave, todo lo demás funciona igual.'; $('apK').value = ''; $('apG').textContent = P('llave') ? 'Cambiar' : 'Guardar'; }; llave(); $('apG').onclick = () => { P('llave', $('apK').value.trim()); llave(); }; $('apC').onclick = () => A.abre('https://platform.usecroma.com/sign-up');
+    $('apVer').textContent = `Tienes la versión ${A.version()}.`; $('apU').onclick = () => { $('apVer').textContent = 'Buscando…'; A.buscaVersion(true); };
+    window.__version = j => { const v = JSON.parse(j), n = $('nueva'); if (v.estado === 'hay') { n.hidden = false; $('nuT').textContent = `Hay versión ${v.version}`; $('nuD').textContent = v.notas || 'Trae mejoras.'; $('nuB').disabled = false; $('nuB').textContent = 'Actualizar'; $('apVer').textContent = `Tienes la ${A.version()}. Ya salió la ${v.version}.`; } else if (v.estado === 'baja') { n.hidden = false; $('nuB').disabled = true; $('nuB').textContent = `Bajando ${v.porc} %`; } else if (v.estado === 'instala') { $('nuB').disabled = false; $('nuB').textContent = 'Instalar'; } else $('apVer').textContent = v.estado === 'aldia' ? `Tienes la versión ${A.version()}, la más nueva.` : 'No pude buscar versiones ahora. Revisa el internet.'; if (v.estado === 'error' && !n.hidden) { $('nuB').disabled = false; $('nuB').textContent = 'Reintentar'; $('nuD').textContent = v.notas || 'No se pudo bajar.'; } };
+    $('nuB').onclick = () => A.actualiza(); $('nuX').onclick = () => $('nueva').hidden = true; A.buscaVersion(false);
+    /* empezar el viaje de verdad */
+    const b = $('irya'), pinta = () => { const v = A.viajando(); b.textContent = v ? 'Terminar viaje' : 'Empezar viaje'; b.classList.toggle('va', v); }; b.hidden = false; pinta(); addEventListener('focus', pinta); document.addEventListener('visibilitychange', pinta); window.__viajando = pinta;
+    b.onclick = () => { if (A.viajando()) { A.terminaViaje(); setTimeout(pinta, 400); return; } const o = S.ops[S.E.elegida]; if (!o) { $('aviso').textContent = 'Primero elige un viaje.'; return; } const y = ahora(); if (Math.abs(y.s - S.E.seg) > 1800 || y.d !== S.c.dia) { $('aviso').textContent = 'Este viaje es para otra hora. Pon la hora de ahora y vuelve a tocar.'; return; } const D = S.X9.fin(); A.empiezaViaje(JSON.stringify({ tramos: o.tramos.filter(t => t.t === 'bus').map(t => { const r = S.c.pats[t.p].r; return { p: t.p, i: t.i, de: t.de, a: t.a, ver: r.ver, col: r.col, tin: r.tin }; }), destino: { n: D.n, x: D.x, z: D.z }, fin: S.E.seg + o.p50, dia: S.c.dia, avisar: +(P('avisar') || 2) })); setTimeout(pinta, 800); };
+    const ahora = () => { const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota', hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' }).formatToParts(new Date()).map(q => [q.type, q.value])), s = p.hour % 24 * 3600 + p.minute * 60 + +p.second; return { s: s < 10800 ? s + 86400 : s, d: S.X9.dia() }; };
+    /* tu punto en el mapa mientras viajas, aunque el mapa no haya pedido el GPS */
+    window.__punto = (lat, lon, pr) => { const x = (lon + 74.10) * S.X9.KX, z = -(lat - 4.65) * S.X9.KZ; S.Ce.estoy(x, z, pr, false); };
+    window.__sos = () => $('sos').click();
+    window.__atras = () => { if (!$('emer').hidden) { $('sosX').click(); return true; } if (!$('ficha').hidden) { $('fX').click(); return true; } if (document.body.classList.contains('viajando')) { $('gSale').click(); return true; } if ($('panel').classList.contains('cerrado')) { $('asa').click(); return true; } return false; };
+    A.mapaListo();
+  }
+})();

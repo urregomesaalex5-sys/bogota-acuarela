@@ -1,0 +1,76 @@
+name: App
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: app
+  cancel-in-progress: false
+
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Probar el motor
+        working-directory: motor
+        run: cargo test --release -- --nocapture
+
+      - name: Compilar el motor para Android
+        working-directory: motor
+        run: |
+          rustup target add aarch64-linux-android armv7-linux-androideabi
+          cargo install cargo-ndk --version 3.5.4 --locked
+          export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
+          cargo ndk -t arm64-v8a -t armeabi-v7a -p 26 -o ../app/src/main/jniLibs build --release --lib
+          ls -l ../app/src/main/jniLibs/*
+
+      - name: Preparar firma
+        id: firma
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASSWORD" ]; then echo "::error::Faltan los secretos KEYSTORE_B64 y KEYSTORE_PASSWORD"; exit 1; fi
+          echo "$KEYSTORE_B64" | tr -d ' \n\r' | base64 -d > app/bogota.keystore
+          keytool -list -keystore app/bogota.keystore -storepass "$KEYSTORE_PASSWORD" -alias bogota > /dev/null || { echo "::error::La firma o su clave quedaron mal pegadas"; exit 1; }
+
+      - name: Compilar la app
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          for i in 1 2 3; do ./gradlew :app:assembleRelease --no-daemon && break; [ "$i" = 3 ] && exit 1; sleep $((i*45)); done
+          cp app/build/outputs/apk/release/app-release.apk Bogota.apk
+          B=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$B/apksigner" verify --print-certs Bogota.apk
+          "$B/aapt2" dump badging Bogota.apk | head -3
+          unzip -l Bogota.apk | grep libmotor
+          rm -f app/bogota.keystore
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Bogota-apk
+          path: Bogota.apk
+
+      - name: Sacar versión
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts)
+          if gh release view "v$V" > /dev/null 2>&1; then echo "La $V ya salió; no la toco"; exit 0; fi
+          gh release create "v$V" Bogota.apk --title "Bogotá en acuarela $V" --notes-file NOVEDADES.md --target "$GITHUB_SHA"

@@ -1,0 +1,27 @@
+[package]
+name = "motor"
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+description = "Motor de rutas y compañero de viaje de Bogotá en acuarela"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "motor-cli"
+path = "src/bin/cli.rs"
+
+[dependencies]
+flate2 = "1"
+serde_json = "1"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "unwind"
+strip = true

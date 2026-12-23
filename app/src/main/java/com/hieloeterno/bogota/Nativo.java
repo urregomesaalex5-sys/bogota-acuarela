@@ -1,0 +1,81 @@
+package com.hieloeterno.bogota;
+
+import android.webkit.JavascriptInterface;
+import android.webkit.WebView;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/** Lo que la página del mapa le puede pedir al celular. */
+final class Nativo {
+    private static final List<String> CLAVES = Arrays.asList("llave", "voz", "alarma", "avisar");
+    private static final List<String> RUTAS = Arrays.asList("co/transmilenio/vehicles", "co/transmilenio/alerts", "co/idiger-sab/rainfall", "co/bogota-agenda/events-search", "global/web-search");
+    private final MainActivity a;
+    private final WebView web;
+    private final ExecutorService red = Executors.newFixedThreadPool(4);
+
+    Nativo(MainActivity a, WebView web) { this.a = a; this.web = web; }
+
+    @JavascriptInterface public boolean motorListo() { return Motor.listo(); }
+    @JavascriptInterface public String opciones(String q) { return Motor.opciones(q); }
+    @JavascriptInterface public String lee(String k) { return CLAVES.contains(k) ? Util.lee(a, k) : ""; }
+    @JavascriptInterface public String guarda(String k, String v) { if (CLAVES.contains(k)) Util.pref(a).edit().putString(k, v).apply(); return v; }
+    @JavascriptInterface public String version() { return Actualizador.version(a); }
+    @JavascriptInterface public void buscaVersion(boolean ya) { Actualizador.busca(a, ya); }
+    @JavascriptInterface public void actualiza() { Actualizador.baja(a); }
+    @JavascriptInterface public void abre(String u) { if (u.startsWith("https://")) a.runOnUiThread(() -> a.abre(u)); }
+    @JavascriptInterface public void empiezaViaje(String p) { a.runOnUiThread(() -> a.empieza(p)); }
+    @JavascriptInterface public void terminaViaje() { ViajeService.termina(a); }
+    @JavascriptInterface public boolean viajando() { return ViajeService.activo; }
+    @JavascriptInterface public void mapaListo() { a.runOnUiThread(a::listo); }
+
+    @JavascriptInterface public void vibra(String p) {
+        try {
+            JSONArray j = new JSONArray(p);
+            long[] v = new long[j.length()];
+            for (int i = 0; i < v.length; i++) v[i] = Math.max(0, Math.min(3000, j.getLong(i)));
+            Util.vibra(a, v, false);
+        } catch (JSONException ignored) { }
+    }
+
+    /** Consulta a Croma con la llave guardada. La llave solo viaja a api.croma.run. */
+    @JavascriptInterface public void croma(int id, String ruta, String cuerpo) {
+        red.execute(() -> {
+            String r;
+            try {
+                if (!RUTAS.contains(ruta)) throw new java.io.IOException(ruta);
+                HttpURLConnection c = (HttpURLConnection) new URL("https://api.croma.run/" + ruta + "/v1").openConnection();
+                c.setConnectTimeout(9000);
+                c.setReadTimeout(20000);
+                c.setInstanceFollowRedirects(false);
+                c.setRequestMethod("POST");
+                c.setRequestProperty("Authorization", "Bearer " + Util.lee(a, "llave"));
+                c.setRequestProperty("Content-Type", "application/json");
+                c.setDoOutput(true);
+                c.getOutputStream().write(cuerpo.getBytes(StandardCharsets.UTF_8));
+                InputStream e = c.getResponseCode() < 400 ? c.getInputStream() : c.getErrorStream();
+                r = e == null ? "{\"error\":{\"code\":\"red\"}}" : texto(e);
+                c.disconnect();
+            } catch (Exception e) { r = "{\"error\":{\"code\":\"red\"}}"; }
+            final String q = "window.__croma&&__croma(" + id + "," + JSONObject.quote(r) + ")";
+            web.post(() -> web.evaluateJavascript(q, null));
+        });
+    }
+
+    static String texto(InputStream e) throws java.io.IOException {
+        try (InputStream i = e; ByteArrayOutputStream s = new ByteArrayOutputStream()) {
+            byte[] b = new byte[16384];
+            for (int n; (n = i.read(b)) > 0; ) { s.write(b, 0, n); if (s.size() > 12_000_000) throw new java.io.IOException("muy grande"); }
+            return s.toString("UTF-8");
+        }
+    }
+}
