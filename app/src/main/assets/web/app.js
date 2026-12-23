@@ -1,6 +1,6 @@
 /* Lo que cambia cuando el mapa corre como app: motor en Rust, GPS y vibración del celular, burbuja, llave propia y actualizaciones. */
 (() => {
-  const A = window.Nativo; if (!A) return; window.enApp = true; document.documentElement.classList.add('app'); const $ = i => document.getElementById(i), P = (k, v) => v === undefined ? A.lee(k) : A.guarda(k, String(v));
+  const A = window.Nativo; if (!A) return; window.enApp = true; document.documentElement.classList.add('app'); const $ = i => document.getElementById(i), P = (k, v) => v === undefined ? A.lee(k) : A.guarda(k, String(v)); window.__energia = P('energia') || 'ahorro';
   // rutas con el motor en Rust; si todavía no cargó, sigue el de JavaScript, que da lo mismo
   const js = Nucleo.opciones; Nucleo.opciones = (c, a, b, seg, n = 5) => { try { if (A.motorListo()) { const r = JSON.parse(A.opciones(JSON.stringify({ a: [a.x, a.z], b: [b.x, b.z], seg, dia: c.dia, n, trancones: c.trancones.map(t => [t.x, t.z, t.f || 2.6]) }))); if (Array.isArray(r)) return r; } } catch { } return js(c, a, b, seg, n); };
   navigator.vibrate = p => { A.vibra(JSON.stringify([].concat(p))); return true; };
@@ -12,10 +12,12 @@
   const ESP = setInterval(() => { if (!window.__sim) return; clearInterval(ESP); listo(window.__sim); }, 120);
   function listo(S) {
     const hoja = document.createElement('div'); hoja.innerHTML = `<h2>La app</h2><div class="aj">
+<label for="apE">Batería y fluidez</label><select id="apE"><option value="ahorro">Ahorro</option><option value="normal">Equilibrado</option><option value="alta">Bonito (calienta)</option></select>
 <label for="apV">Voz en el viaje</label><input type="checkbox" id="apV"><label for="apA">Vibrar al bajarte</label><input type="checkbox" id="apA">
 <label for="apN">Avisarme antes</label><select id="apN"><option value="1">1 parada</option><option value="2">2 paradas</option><option value="3">3 paradas</option></select></div>
 <h2>Datos en vivo</h2><p class="nota">Buses en vivo y novedades usan tu propia llave de Croma. La gratis trae 1.500 créditos al mes: cada lectura de buses gasta 10 y leer novedades, 51.</p><div class="fila2"><input id="apK" type="password" autocomplete="off" placeholder="Pega tu llave aquí" aria-label="Llave de Croma"><button class="b" id="apG">Guardar</button></div><button class="b" id="apC" style="width:100%">Sacar una llave gratis</button><p class="nota" id="apKr" style="margin-top:8px"></p>
 <h2>Versión</h2><p class="nota" id="apVer"></p><button class="b" id="apU" style="width:100%">Buscar actualización</button>`; document.querySelector('.aj').parentElement.append(hoja);
+    $('apE').value = window.__gasto.modo; $('apE').onchange = e => { P('energia', e.target.value); window.__gasto.pon(e.target.value); }; window.__calor = n => window.__gasto.calor(n);
     $('apV').checked = P('voz') !== '0'; $('apV').onchange = e => P('voz', e.target.checked ? 1 : 0); $('apA').checked = P('alarma') !== '0'; $('apA').onchange = e => P('alarma', e.target.checked ? 1 : 0); $('apN').value = P('avisar') || '2'; $('apN').onchange = e => P('avisar', e.target.value);
     const llave = () => { $('apKr').textContent = P('llave') ? 'Llave guardada en este celular.' : 'Sin llave, todo lo demás funciona igual.'; $('apK').value = ''; $('apG').textContent = P('llave') ? 'Cambiar' : 'Guardar'; }; llave(); $('apG').onclick = () => { P('llave', $('apK').value.trim()); llave(); }; $('apC').onclick = () => A.abre('https://platform.usecroma.com/sign-up');
     $('apVer').textContent = `Tienes la versión ${A.version()}.`; $('apU').onclick = () => { $('apVer').textContent = 'Buscando…'; A.buscaVersion(true); };

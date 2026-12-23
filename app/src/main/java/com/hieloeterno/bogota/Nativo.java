@@ -17,7 +17,7 @@ import org.json.JSONObject;
 
 /** Lo que la página del mapa le puede pedir al celular. */
 final class Nativo {
-    private static final List<String> CLAVES = Arrays.asList("llave", "voz", "alarma", "avisar");
+    private static final List<String> CLAVES = Arrays.asList("llave", "voz", "alarma", "avisar", "energia");
     private static final List<String> RUTAS = Arrays.asList("co/transmilenio/vehicles", "co/transmilenio/alerts", "co/idiger-sab/rainfall", "co/bogota-agenda/events-search", "global/web-search");
     private final MainActivity a;
     private final WebView web;

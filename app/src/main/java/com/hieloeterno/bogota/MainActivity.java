@@ -10,6 +10,7 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.PowerManager;
 import android.provider.Settings;
 import android.webkit.GeolocationPermissions;
 import android.webkit.RenderProcessGoneDetail;
@@ -35,6 +36,7 @@ public class MainActivity extends Activity {
     private String origenGps;
     private GeolocationPermissions.Callback pideGps;
     private boolean sosPendiente;
+    private PowerManager.OnThermalStatusChangedListener calor;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -43,6 +45,10 @@ public class MainActivity extends Activity {
         getWindow().setNavigationBarColor(Color.parseColor("#fbf6f3"));
         new Thread(() -> Motor.carga(getApplicationContext()), "motor").start();
         arma();
+        if (Build.VERSION.SDK_INT >= 29) { // si el celular avisa que está caliente, el mapa baja el ritmo
+            calor = n -> js("window.__calor&&__calor(" + n + ")");
+            getSystemService(PowerManager.class).addThermalStatusListener(getMainExecutor(), calor);
+        }
         recibe(getIntent());
     }
 
@@ -154,7 +160,9 @@ public class MainActivity extends Activity {
     private void recibe(Intent i) { if (i != null && i.getBooleanExtra("sos", false)) { sosPendiente = true; i.removeExtra("sos"); } }
     @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); recibe(i); if (sosPendiente) listo(); }
     /** El mapa terminó de cargar. */
-    void listo() { if (sosPendiente) { sosPendiente = false; js("window.__sos&&__sos()"); } }
+    void listo() {
+        if (Build.VERSION.SDK_INT >= 29) js("window.__calor&&__calor(" + getSystemService(PowerManager.class).getCurrentThermalStatus() + ")");
+        if (sosPendiente) { sosPendiente = false; js("window.__sos&&__sos()"); } }
 
     void avisa(String t) { js("document.getElementById('aviso').textContent=" + org.json.JSONObject.quote(t)); }
     void js(String s) { runOnUiThread(() -> { if (web != null) web.evaluateJavascript(s, null); }); }
@@ -167,6 +175,6 @@ public class MainActivity extends Activity {
         js("window.__viajando&&__viajando()");
     }
     @Override protected void onPause() { web.onPause(); super.onPause(); }
-    @Override protected void onDestroy() { if (viva == this) viva = null; web.destroy(); super.onDestroy(); }
+    @Override protected void onDestroy() { if (viva == this) viva = null; if (Build.VERSION.SDK_INT >= 29 && calor != null) getSystemService(PowerManager.class).removeThermalStatusListener(calor); web.destroy(); super.onDestroy(); }
     @Override public void onBackPressed() { web.evaluateJavascript("!!(window.__atras&&__atras())", r -> { if (!"true".equals(r)) moveTaskToBack(true); }); }
 }

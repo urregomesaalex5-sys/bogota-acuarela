@@ -1,2 +1,2 @@
-Primera versión.
-Mapa 3D de Bogotá y rutas sin internet, burbuja de viaje, alarma para bajarte y botón de actualizar.
+Mucho más liviana.
+El mapa ya no se dibuja sin parar: va despacio si no lo tocas y casi se detiene si lo dejas quieto. Si el celular se calienta, baja el ritmo solo. En Personalizar puedes escoger Ahorro, Equilibrado o Bonito.
