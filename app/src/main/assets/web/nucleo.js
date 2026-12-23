@@ -147,6 +147,15 @@ const rap = sal.reduce((x, y) => y.p50 < x.p50 ? y : x); if (!L.includes(rap)) {
     const M = gente.map(g => buscar(c, accesos(c, g.x, g.z), seg, null, { rondas: 3 }));
     return lugares.map(l => { const ac = c.cerca(l.x, l.z, .9), t = gente.map((g, i) => { let m = Math.hypot(g.x - l.x, g.z - l.z) * PIE; for (const [s, d] of ac) m = Math.min(m, M[i][s] - seg + d * PIE); return m; }); return { l, t, max: Math.max(...t), sum: t.reduce((a, b) => a + b, 0) }; }).filter(r => r.max < 3 * 3600).sort((a, b) => (a.max + a.sum / gente.length * .5) - (b.max + b.sum / gente.length * .5));
   }
-  const api = { preparar, trancar, pulso, activos, donde, punto, buscar, accesos, predecir, directas, con, conVivo, ritmoReal, opciones, encuentro, azar, PIE };
+  /* Monta un bus reportado por GPS en el recorrido de su ruta: v = {x, z, cod, nom, sig}. Devuelve {P, j, g, d}: tramo, fracción de distancia y separación en km */
+  const llano = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  let porCod = null; function encarrila(c, v, antes) {
+    if (!porCod || porCod.c !== c) { porCod = new Map(); porCod.c = c; for (const r of c.rutas) (porCod.get(r.codigo) || porCod.set(r.codigo, []).get(r.codigo)).push(r); c.parL = c.meta.par.map(llano); }
+    let m = null, mc = .5; const sig = llano(v.sig), nom = llano(v.nom);
+    for (const r of porCod.get(v.cod) || []) { const otra = nom && !llano(r.nombre).includes(nom) ? .06 : 0; for (const P of r.pat) { const n = P.v[c.dia].s.length, base = otra + (n ? .02 / (1 + n / 20) : .05) + (antes && antes.P === P ? -.05 : 0);
+      for (let j = 0; j < P.e.length; j++) { const e = P.e[j], a = c.e0[e], b = c.e0[e + 1], pn = sig ? (c.parL[P.s[j + 1]] === sig ? 0 : c.parL[P.s[j]] === sig || (j + 2 < P.s.length && c.parL[P.s[j + 2]] === sig) ? .03 : .12) : 0; if (base + pn >= mc) continue;
+        for (let k = a + 1; k < b; k++) { const x = c.ex[k - 1], z = c.ez[k - 1], dx = c.ex[k] - x, dz = c.ez[k] - z, l = dx * dx + dz * dz, f = l > 0 ? Math.min(1, Math.max(0, ((v.x - x) * dx + (v.z - z) * dz) / l)) : 0, d = Math.hypot(x + dx * f - v.x, z + dz * f - v.z), q = d + base + pn; if (q < mc) { mc = q; const L = c.ec[b - 1]; m = { P, j, g: L > 0 ? (c.ec[k - 1] + (c.ec[k] - c.ec[k - 1]) * f) / L : 0, d }; } } } } }
+    return m && m.d < .15 ? m : null; }
+  const api = { preparar, encarrila, trancar, pulso, activos, donde, punto, buscar, accesos, predecir, directas, con, conVivo, ritmoReal, opciones, encuentro, azar, PIE };
   if (typeof module !== 'undefined') module.exports = api; else raiz.Nucleo = api;
 })(this);

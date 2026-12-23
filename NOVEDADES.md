@@ -1,2 +1,2 @@
-En cuánto llega tu bus.
-Acércate a cualquier estación o parada y verás el próximo bus y los minutos que le faltan. Tócala para ver todas las rutas. En tu viaje, el celular te avisa cuando ya viene tu bus. El mapa ahora va con la hora real.
+Buses en vivo arreglados.
+Ahora cada bus real va por su calle, derecho y rodando entre lectura y lectura. Con los buses en vivo prendidos, las paradas muestran los minutos con buses reales (punto verde).
