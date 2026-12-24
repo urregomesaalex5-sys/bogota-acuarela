@@ -98,6 +98,8 @@ public class ViajeService extends Service implements LocationListener {
         alFrente();
         if (plan == null || checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) { cierra(); return; }
         activo = true;
+        ultVivo = 0;
+        new Thread(Buses::vence).start();
         fin = 0;
         try { tramos = new JSONObject(plan).getJSONArray("tramos"); } catch (JSONException e) { cierra(); return; }
         if (despierto == null) {
@@ -113,7 +115,7 @@ public class ViajeService extends Service implements LocationListener {
         tarea.removeCallbacksAndMessages(null);
         tarea.post(() -> {
             String e = "No se pudo leer el horario";
-            if (Motor.carga(this)) try { e = Motor.viajeNuevo(plan, Util.ahora(), new JSONObject(plan).optInt("dia")); Motor.viajeAvisar(Util.avisar(this)); } catch (JSONException x) { e = "plan"; }
+            if (Motor.carga(this)) try { dia = new JSONObject(plan).optInt("dia"); e = Motor.viajeNuevo(plan, Util.ahora(), dia); Motor.viajeAvisar(Util.avisar(this)); } catch (JSONException x) { e = "plan"; }
             if (!e.isEmpty()) { ui.post(() -> { dice("No pude empezar el viaje."); cierra(); }); return; }
             paso.run();
         });
@@ -205,42 +207,19 @@ public class ViajeService extends Service implements LocationListener {
         return t;
     }
 
-    /** Si lo activaste y hay llave, confirma con los buses reales: máximo 3 lecturas por espera. */
-    private int pierna = -1, lecturas;
+    /** Mientras esperas, confirma con los buses reales cuál es el tuyo y en cuánto llega. */
     private long ultVivo;
-    private boolean leyendo;
+    private volatile int dia;
+    private volatile boolean leyendo;
     private void confirma(JSONObject e) {
         String f = e.optString("fase");
-        if (!"camina".equals(f) && !"espera".equals(f)) return;
-        if (pierna != e.optInt("pierna")) { pierna = e.optInt("pierna"); lecturas = 0; ultVivo = 0; }
-        if (leyendo || lecturas >= 3 || !Util.si(this, "viene") || !"1".equals(Util.lee(this, "vieneVivo")) || Util.lee(this, "llave").isEmpty() || e.isNull("bus") || !e.has("sube_x")) return;
+        if (!"camina".equals(f) && !"espera".equals(f) || leyendo || !Util.si(this, "vieneVivo")) return;
         long hoy = SystemClock.elapsedRealtime();
-        if (ultVivo > 0 && hoy - ultVivo < 150_000 || "camina".equals(f) && (e.isNull("metros") || e.optInt("metros") > 400) || e.optDouble("bus") - e.optDouble("seg") > 480) return;
+        if (ultVivo > 0 && hoy - ultVivo < (e.optDouble("bus") - e.optDouble("seg") > 1200 ? 120_000 : 50_000)) return;
         leyendo = true;
-        lecturas++;
         ultVivo = hoy;
-        String ruta = e.optString("ruta");
-        double lat = 4.65 - e.optDouble("sube_z") / 110.57, lon = -74.10 + e.optDouble("sube_x") / (111.32 * Math.cos(Math.toRadians(4.65)));
-        int mia = pierna;
-        new Thread(() -> {
-            JSONArray h = new JSONArray();
-            try {
-                String k = "parada-" + ruta + String.format(Locale.ROOT, "-%.4f-%.4f", lat, lon), id = Util.lee(this, k);
-                if (id.isEmpty()) {
-                    JSONObject r = datos(Nativo.consulta(this, "co/transmilenio/stops-search", new JSONObject().put("route", ruta).put("latitude", lat).put("longitude", lon).put("radius_m", 200).put("kind", "stop").put("per_page", 1).toString()));
-                    JSONObject p = r.getJSONArray("stops").optJSONObject(0);
-                    if (p != null) { id = p.getString("stop_id"); Util.pref(this).edit().putString(k, id).apply(); }
-                }
-                if (!id.isEmpty()) {
-                    JSONArray l = datos(Nativo.consulta(this, "co/transmilenio/stop-arrivals", new JSONObject().put("stop_id", id).put("route", ruta).put("limit", 5).toString())).getJSONArray("arrivals");
-                    double seg = Util.ahora();
-                    for (int i = 0; i < l.length(); i++) h.put(seg + (java.time.OffsetDateTime.parse(l.getJSONObject(i).getString("predicted_at")).toInstant().toEpochMilli() - System.currentTimeMillis()) / 1000.0);
-                }
-            } catch (Exception ignored) { }
-            ui.post(() -> { leyendo = false; if (activo && h.length() > 0 && mia == pierna) tarea.post(() -> Motor.viajeVivo(Util.ahora(), h.toString())); });
-        }, "vivo").start();
+        new Thread(() -> { try { Buses.trae(this, dia); } finally { leyendo = false; } }, "vivo").start();
     }
-    private static JSONObject datos(String r) throws JSONException { JSONObject o = new JSONObject(r); return o.has("data") ? o.getJSONObject("data") : o; }
 
     /** Vibra sin parar hasta que te bajes o toques la burbuja (máximo un minuto). */
     private void alarma(String t) {

@@ -1,2 +1,2 @@
-Buses en vivo arreglados.
-Ahora cada bus real va por su calle, derecho y rodando entre lectura y lectura. Con los buses en vivo prendidos, las paradas muestran los minutos con buses reales (punto verde).
+Buses reales siempre.
+Los minutos ahora salen de los buses de verdad, leídos directo de TransMilenio: toda la ciudad, sin llave y sin créditos. Punto verde es un bus real; ≈ es solo el horario. El aviso de tu viaje usa lo mismo.

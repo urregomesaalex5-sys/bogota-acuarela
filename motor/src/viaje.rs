@@ -59,11 +59,18 @@ impl Viaje {
     /// Siguiente bus del horario en la parada donde se sube.
     fn pasa(&self, red: &Red, n: usize, desde: f64) -> Option<(f64, f64)> { let q = &self.piernas[n]; let pt = &red.pats[q.p]; let v = &pt.v[red.dia]; let i = (0..v.s.len()).filter(|&i| v.hora(i, pt.a[q.de]) >= desde).min_by(|&x, &y| v.hora(x, pt.a[q.de]).total_cmp(&v.hora(y, pt.a[q.de])))?; Some((v.hora(i, pt.a[q.de]), v.hora(i, pt.a[q.a]))) }
     /// Horas leídas en vivo para la parada donde esperas. Valen 7 minutos; después vuelve el horario.
-    pub fn en_vivo(&mut self, t: f64, mut horas: Vec<f64>) { horas.retain(|h| h.is_finite() && *h > t - 60.0 && *h < t + 7200.0); horas.sort_by(f64::total_cmp); self.vivo = if horas.is_empty() { None } else { Some((t, horas)) }; }
+    /// `activa` dice si la ruta tiene buses reportando: entonces un bus del horario que ya debía haber salido y no aparece, no existe.
+    pub fn en_vivo(&mut self, t: f64, mut horas: Vec<f64>, activa: bool) { horas.retain(|h| h.is_finite() && *h > t - 60.0 && *h < t + 7200.0); horas.sort_by(f64::total_cmp); self.vivo = if horas.is_empty() && !activa { None } else { Some((t, horas)) }; }
+    /// Lo que se necesita para buscar tu bus en vivo: patrón, subida y bajada, solo mientras no has subido.
+    pub fn busca(&self) -> Option<(usize, usize, usize)> { matches!(self.fase, Fase::Camina | Fase::Espera).then(|| self.piernas.get(self.n).map(|q| (q.p, q.de, q.a))).flatten() }
     /// Próximo bus: (pasa, te deja, los que siguen, si es en vivo).
     fn proximo(&self, red: &Red, t: f64, desde: f64) -> Option<(f64, f64, Vec<f64>, bool)> {
+        let q = &self.piernas[self.n]; let a = &red.pats[q.p].a;
+        if let Some((r, v)) = &self.vivo { if t - r < 420.0 {
+            let k = v.partition_point(|&h| h < desde); let reales = &v[k..]; let u = reales.last().map_or(desde, |h| h + 240.0); let dur = self.pasa(red, self.n, desde).map_or(a[q.a] - a[q.de], |(x, y)| y - x);
+            let vj = &red.pats[q.p].v[red.dia]; let mut faltan: Vec<f64> = (0..vj.s.len()).filter(|&i| vj.s[i] > t - 60.0).map(|i| vj.hora(i, a[q.de])).filter(|&h| h >= u).collect(); faltan.sort_by(f64::total_cmp); faltan.truncate(3);
+            let mut s = reales.to_vec(); s.extend(faltan); if let Some(&h) = s.first() { let l = s[1..].iter().copied().take(3).collect(); return Some((h, h + dur, l, !reales.is_empty())); } } }
         let luego = |h: f64| (0..3).scan(h, |x, _| { let y = self.pasa(red, self.n, *x + 1.0)?; *x = y.0; Some(y.0) }).collect::<Vec<_>>();
-        if let Some((r, v)) = &self.vivo { if t - r < 420.0 { let k = v.partition_point(|&h| h < desde); if let Some(&h) = v.get(k) { let q = &self.piernas[self.n]; let a = &red.pats[q.p].a; let dur = self.pasa(red, self.n, desde).map_or(a[q.a] - a[q.de], |(x, y)| y - x); let mut s = v[k + 1..].to_vec(); if s.is_empty() { s = luego(h + 60.0); } return Some((h, h + dur, s, true)); } } }
         self.pasa(red, self.n, desde).map(|(h, l)| (h, l, luego(h), false))
     }
     fn parada(&self, red: &Red, j: usize) -> (f64, f64) { let q = &self.piernas[self.n]; let s = red.pats[q.p].s[j]; (red.sx[s], red.sz[s]) }

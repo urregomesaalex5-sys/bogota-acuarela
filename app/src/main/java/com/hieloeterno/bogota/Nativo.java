@@ -17,7 +17,7 @@ import org.json.JSONObject;
 
 /** Lo que la página del mapa le puede pedir al celular. */
 final class Nativo {
-    private static final List<String> CLAVES = Arrays.asList("llave", "voz", "alarma", "avisar", "energia", "viene", "vieneVivo");
+    private static final List<String> CLAVES = Arrays.asList("llave", "voz", "alarma", "avisar", "energia", "viene", "vieneVivo", "reales");
     private static final List<String> RUTAS = Arrays.asList("co/transmilenio/vehicles", "co/transmilenio/alerts", "co/transmilenio/stop-arrivals", "co/transmilenio/stops-search", "co/idiger-sab/rainfall", "co/bogota-agenda/events-search", "global/web-search");
     private final MainActivity a;
     private final WebView web;
@@ -45,6 +45,14 @@ final class Nativo {
             for (int i = 0; i < v.length; i++) v[i] = Math.max(0, Math.min(3000, j.getLong(i)));
             Util.vibra(a, v, false);
         } catch (JSONException ignored) { }
+    }
+
+    /** Buses reales de toda la ciudad. */
+    @JavascriptInterface public void buses(int dia) {
+        red.execute(() -> {
+            final String q = "window.__buses&&__buses(" + JSONObject.quote(Buses.trae(a, dia)) + ")";
+            web.post(() -> web.evaluateJavascript(q, null));
+        });
     }
 
     /** Consulta a Croma con la llave guardada. La llave solo viaja a api.croma.run. */

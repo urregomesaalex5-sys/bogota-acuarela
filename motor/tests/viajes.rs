@@ -41,10 +41,24 @@ fn pos(red: &Red, p: usize, u: f64) -> (f64, f64) { let pt = &red.pats[p]; let j
         for vivo in [false, true] {
             let mut v = Viaje::nuevo(&red, &plan, seg).unwrap(); let mut t = seg; let real = seg + 700.0; let mut ev = vec![]; let mut bus = 0.0;
             // quieto en la parada hasta que pasa el bus; en vivo llega a otra hora que el horario
-            for k in 0..1500 { t += 3.0; if vivo && k % 60 == 0 { v.en_vivo(t, vec![real, real + 900.0]); } let e: serde_json::Value = v.paso(&red, t, Some(Punto { x: q.0, z: q.1, prec: 0.012, vel: 0.1 })); if let Some(h) = e["bus"].as_f64() { bus = h; } if let Some(x @ ("viene" | "llega")) = e["evento"].as_str() { ev.push((x.to_string(), bus - t, e["vivo"] == true)); if x == "llega" { break; } } }
+            for k in 0..1500 { t += 3.0; if vivo && k % 60 == 0 { v.en_vivo(t, vec![real, real + 900.0], true); } let e: serde_json::Value = v.paso(&red, t, Some(Punto { x: q.0, z: q.1, prec: 0.012, vel: 0.1 })); if let Some(h) = e["bus"].as_f64() { bus = h; } if let Some(x @ ("viene" | "llega")) = e["evento"].as_str() { ev.push((x.to_string(), bus - t, e["vivo"] == true)); if x == "llega" { break; } } }
             let l = ev.last().cloned(); let ok = l.as_ref().is_some_and(|l| l.0 == "llega" && l.1 <= 40.0 && l.1 > 0.0 && l.2 == vivo) && ev.iter().filter(|e| e.0 == "viene").all(|e| e.1 <= 180.0 && e.1 > 50.0) && (!vivo || (ev.len() == 2 && (t - real).abs() < 45.0));
             if ok { if vivo { vivos += 1 } else { bien += 1 } } else { println!("raro vivo={vivo} {ev:?}"); }
         }
     }
     println!("{n} esperas: con horario {bien}, en vivo {vivos}"); assert!(bien >= 36 && vivos == n);
+}
+
+#[test] fn monta_buses_reales() {
+    // lectura armada a mano en el formato oficial: un bus de verdad, uno sin ruta y basura al final
+    fn v(mut n: u64) -> Vec<u8> { let mut o = vec![]; while n > 127 { o.push((n & 127) as u8 | 128); n >>= 7; } o.push(n as u8); o }
+    fn b(c: u64, d: &[u8]) -> Vec<u8> { let mut o = v(c << 3 | 2); o.extend(v(d.len() as u64)); o.extend(d); o }
+    fn n(c: u64, x: u64) -> Vec<u8> { let mut o = v(c << 3); o.extend(v(x)); o }
+    fn f(c: u64, x: f32) -> Vec<u8> { let mut o = v(c << 3 | 5); o.extend(x.to_le_bytes()); o }
+    let red = red(); let t = motor::vivo::tabla(&red); assert!(t.len() > 1000); let ru = t["10075"][0]; let p = red.rutas[ru].pats[0]; let s = red.pats[p].s[3]; let (lat, lon) = (4.65 - red.sz[s] / 110.57, red.sx[s] / (111.32 * 4.65f64.to_radians().cos()) - 74.10);
+    let veh = |r: &str| [b(1, &[b(1, b"viaje"), b(5, r.as_bytes())].concat()), b(2, &[f(1, lat as f32), f(2, lon as f32)].concat()), n(5, 1000), b(8, &b(1, b"77"))].concat();
+    let m = [b(1, &n(3, 1010)), b(2, &[b(1, b"e1"), b(4, &veh("10075"))].concat()), b(2, &[b(1, b"e2"), b(4, &veh(""))].concat())].concat();
+    let (h, l) = motor::vivo::lee(&m).unwrap(); assert_eq!((h, l.len()), (1010.0, 1)); assert_eq!(l[0].id, "77"); let bus = motor::vivo::monta(&red, &t["10075"], &l[0], None, 40000.0).unwrap(); assert_eq!(red.pats[bus.p].ruta, ru);
+    let (hs, hay) = motor::vivo::horas(&red, &[bus.clone()], bus.p, bus.j + 3, bus.j + 4, 40000.0, 1010.0); assert!(hay && hs.len() == 1 && hs[0] > 40000.0);
+    for k in 0..m.len() { let _ = motor::vivo::lee(&m[..k]); } let _ = motor::vivo::lee(&[255; 40]);
 }
