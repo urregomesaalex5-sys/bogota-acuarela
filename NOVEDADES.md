@@ -1,2 +1,2 @@
-Buses reales siempre.
-Los minutos ahora salen de los buses de verdad, leídos directo de TransMilenio: toda la ciudad, sin llave y sin créditos. Punto verde es un bus real; ≈ es solo el horario. El aviso de tu viaje usa lo mismo.
+Buses reales y más visibles.
+Los minutos y los buses salen directo de TransMilenio, sin llave y sin créditos. Se ven más grandes, casi todos con su ruta, y ya no se esconden cuando van pegados. Punto verde es un bus real; ≈ es solo el horario.
