@@ -17,7 +17,7 @@ import org.json.JSONObject;
 
 /** Lo que la página del mapa le puede pedir al celular. */
 final class Nativo {
-    private static final List<String> CLAVES = Arrays.asList("llave", "voz", "alarma", "avisar", "energia", "viene", "vieneVivo", "reales");
+    private static final List<String> CLAVES = Arrays.asList("llave", "voz", "alarma", "avisar", "energia", "viene", "vieneVivo", "reales", "tomtom");
     private static final List<String> RUTAS = Arrays.asList("co/transmilenio/vehicles", "co/transmilenio/alerts", "co/transmilenio/stop-arrivals", "co/transmilenio/stops-search", "co/idiger-sab/rainfall", "co/bogota-agenda/events-search", "global/web-search");
     private final MainActivity a;
     private final WebView web;
@@ -55,6 +55,29 @@ final class Nativo {
         });
     }
 
+    /** Una tesela de tráfico de TomTom, en base64. La llave solo viaja a api.tomtom.com. */
+    @JavascriptInterface public void trafico(int id, int z, int x, int y) {
+        red.execute(() -> {
+            String b = "", cod = "red";
+            String llave = Util.lee(a, "tomtom");
+            if (!llave.matches("[\\w-]{16,80}") || z < 0 || z > 15 || x < 0 || y < 0) cod = "llave";
+            else try {
+                HttpURLConnection c = (HttpURLConnection) new URL("https://api.tomtom.com/traffic/map/4/tile/flow/relative/" + z + "/" + x + "/" + y + ".pbf?key=" + llave).openConnection();
+                try {
+                    c.setConnectTimeout(9000);
+                    c.setReadTimeout(15000);
+                    c.setInstanceFollowRedirects(false);
+                    int n = c.getResponseCode();
+                    if (n == 200) { b = android.util.Base64.encodeToString(bytes(c.getInputStream()), android.util.Base64.NO_WRAP); cod = ""; }
+                    else if (n == 401 || n == 403) cod = "llave";
+                    else if (n == 429) cod = "cupo";
+                } finally { c.disconnect(); }
+            } catch (Exception ignorada) { }
+            final String q = "window.__trafico&&__trafico(" + id + ",'" + b + "','" + cod + "')";
+            web.post(() -> web.evaluateJavascript(q, null));
+        });
+    }
+
     /** Consulta a Croma con la llave guardada. La llave solo viaja a api.croma.run. */
     @JavascriptInterface public void croma(int id, String ruta, String cuerpo) {
         red.execute(() -> {
@@ -82,11 +105,13 @@ final class Nativo {
         } finally { c.disconnect(); }
     }
 
-    static String texto(InputStream e) throws java.io.IOException {
+    static String texto(InputStream e) throws java.io.IOException { return new String(bytes(e), StandardCharsets.UTF_8); }
+
+    static byte[] bytes(InputStream e) throws java.io.IOException {
         try (InputStream i = e; ByteArrayOutputStream s = new ByteArrayOutputStream()) {
             byte[] b = new byte[16384];
             for (int n; (n = i.read(b)) > 0; ) { s.write(b, 0, n); if (s.size() > 12_000_000) throw new java.io.IOException("muy grande"); }
-            return s.toString("UTF-8");
+            return s.toByteArray();
         }
     }
 }

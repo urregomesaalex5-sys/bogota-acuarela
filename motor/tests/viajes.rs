@@ -62,3 +62,11 @@ fn pos(red: &Red, p: usize, u: f64) -> (f64, f64) { let pt = &red.pats[p]; let j
     let (hs, hay) = motor::vivo::horas(&red, &[bus.clone()], bus.p, bus.j + 3, bus.j + 4, 40000.0, 1010.0); assert!(hay && hs.len() == 1 && hs[0] > 40000.0);
     for k in 0..m.len() { let _ = motor::vivo::lee(&m[..k]); } let _ = motor::vivo::lee(&[255; 40]);
 }
+
+/// Un trancón medido hacia el oriente no puede frenar a los que van al occidente.
+#[test] fn trancon_con_sentido() {
+    let mut red = red(); let e = (0..red.el.len()).find(|&e| red.rutas[red.er[e]].sens > 0.9 && red.el[e] > 0.3 && red.e0[e + 1] - red.e0[e] > 3).unwrap();
+    let (a, b) = (red.e0[e], red.e0[e + 1]); let m = (a + b) / 2; let (dx, dz) = (red.ex[m] - red.ex[m - 1], red.ez[m] - red.ez[m - 1]); let l = dx.hypot(dz); let (x, z) = (red.ex[m], red.ez[m]);
+    red.trancar(&[(x, z, 3.0, dx / l, dz / l)]); let va = red.extra[e]; red.trancar(&[(x, z, 3.0, -dx / l, -dz / l)]); let viene = red.extra[e]; red.trancar(&[(x, z, 3.0, 0.0, 0.0)]); let todo = red.extra[e];
+    assert!(va > 0.5 && viene < va * 0.2 && todo >= va, "{va} {viene} {todo}"); red.trancar(&[]); assert_eq!(red.extra[e], 0.0);
+}

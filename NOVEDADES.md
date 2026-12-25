@@ -1,2 +1,2 @@
-Buses reales y más visibles.
-Los minutos y los buses salen directo de TransMilenio, sin llave y sin créditos. Se ven más grandes, casi todos con su ruta, y ya no se esconden cuando van pegados. Punto verde es un bus real; ≈ es solo el horario.
+Llegó el Ojo.
+Mide a qué velocidad van las calles con los buses reales, sin llave ni créditos. Muestra los peores trancones con su esquina y cuánto demoran, y la cámara puede patrullarlos sola. "Cómo llegar" ya los cuenta. Si pones una llave gratis de TomTom, también ves los carros.

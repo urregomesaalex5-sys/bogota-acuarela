@@ -13,11 +13,11 @@ pub fn lista() -> bool { con(|t| Ok(t.red.is_some())).unwrap_or(false) }
 
 fn tramo(t: &Tramo) -> Value { match *t { Tramo::Pie { seg, de, a } => json!({ "t": "pie", "seg": seg, "de": de, "a": a }), Tramo::Bus { p, i, de, a, sale, llega } => json!({ "t": "bus", "p": p, "i": i, "de": de, "a": a, "sale": sale, "llega": llega }) } }
 fn opcion(o: &Opcion) -> Value { let mut v = json!({ "tramos": o.tramos.iter().map(tramo).collect::<Vec<_>>(), "buses": o.buses, "p10": o.p10, "p50": o.p50, "p90": o.p90, "pena": o.pena }); for (k, b) in [("rapida", o.rapida), ("segura", o.segura), ("directa", o.directa), ("comoda", o.comoda)] { if b { v[k] = json!(1); } } v }
-/// {"a":[x,z],"b":[x,z],"seg":s,"dia":0..2,"n":5,"trancones":[[x,z,f]]}
+/// {"a":[x,z],"b":[x,z],"seg":s,"dia":0..2,"n":5,"trancones":[[x,z,f,dx,dz]]}
 pub fn busca(q: &str) -> Result<String, String> {
     let q: Value = serde_json::from_str(q).map_err(|e| e.to_string())?; let n = |v: &Value| v.as_f64().ok_or("falta un número".to_string());
     let (a, b, seg) = ((n(&q["a"][0])?, n(&q["a"][1])?), (n(&q["b"][0])?, n(&q["b"][1])?), n(&q["seg"])?); let dia = q["dia"].as_u64().unwrap_or(0).min(2) as usize;
-    let tr: Vec<_> = q["trancones"].as_array().map(|l| l.iter().filter_map(|t| Some((t[0].as_f64()?, t[1].as_f64()?, t[2].as_f64().unwrap_or(2.6)))).collect()).unwrap_or_default();
+    let tr: Vec<_> = q["trancones"].as_array().map(|l| l.iter().filter_map(|t| Some((t[0].as_f64()?, t[1].as_f64()?, t[2].as_f64().unwrap_or(2.6), t[3].as_f64().unwrap_or(0.0), t[4].as_f64().unwrap_or(0.0)))).collect()).unwrap_or_default();
     con(|t| { let r = t.red.as_mut().ok_or("sin red")?; r.dia = dia; r.trancar(&tr); let o = opciones(r, a, b, seg, q["n"].as_u64().unwrap_or(5) as usize); if !tr.is_empty() { r.trancar(&[]); } Ok(json!(o.iter().map(opcion).collect::<Vec<_>>()).to_string()) })
 }
 pub fn viaje_nuevo(plan: &str, seg: f64, dia: usize) -> Result<(), String> { let p: Value = serde_json::from_str(plan).map_err(|e| e.to_string())?; con(|t| { let r = t.red.as_mut().ok_or("sin red")?; r.dia = dia.min(2); t.viaje = Some((Viaje::nuevo(r, &p, seg)?, dia.min(2))); Ok(()) }) }

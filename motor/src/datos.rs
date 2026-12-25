@@ -91,10 +91,14 @@ impl Red {
         for i in -m..=m { for j in -m..=m { if let Some(l) = self.malla.get(&(a + i, b + j)) { for &s in l { let d = (self.sx[s] - x).hypot(self.sz[s] - z); if d <= r { o.push((s, d)); } } } } }
         o
     }
-    /// Trancones puestos a mano: (x, z, fuerza). Frenan los tramos cercanos.
-    pub fn trancar(&mut self, t: &[(f64, f64, f64)]) {
+    /// Trancones: (x, z, fuerza, rumbo x, rumbo z). Frenan los tramos cercanos; con rumbo, solo los que van en ese sentido.
+    pub fn trancar(&mut self, t: &[(f64, f64, f64, f64, f64)]) {
         for e in 0..self.el.len() {
-            self.extra[e] = if t.is_empty() { 0.0 } else { let (a, b) = (self.e0[e], self.e0[e + 1]); let m: f64 = (a..b).map(|k| t.iter().map(|q| q.2 * (-((self.ex[k] - q.0).powi(2) + (self.ez[k] - q.1).powi(2)) / 0.5).exp()).sum::<f64>()).sum(); m / (b - a) as f64 * self.rutas[self.er[e]].sens };
+            self.extra[e] = if t.is_empty() { 0.0 } else { let (a, b) = (self.e0[e], self.e0[e + 1]); let m: f64 = (a..b).map(|k| t.iter().map(|q| {
+                let d = (self.ex[k] - q.0).powi(2) + (self.ez[k] - q.1).powi(2); if d > 5.0 { return 0.0; }
+                if q.3 != 0.0 || q.4 != 0.0 { let i = k.min(b - 2); let (dx, dz) = (self.ex[i + 1] - self.ex[i], self.ez[i + 1] - self.ez[i]); if dx * q.3 + dz * q.4 < 0.7 * dx.hypot(dz) { return 0.0; } }
+                q.2 * (-d / 0.5).exp()
+            }).sum::<f64>()).sum(); m / (b - a) as f64 * self.rutas[self.er[e]].sens };
         }
         for p in &mut self.pats { let mut s = 0.0; for j in 1..p.a.len() { s += (p.o[j] - p.o[j - 1]) * (1.0 + self.extra[p.e[j - 1]]); p.a[j] = s; } }
     }

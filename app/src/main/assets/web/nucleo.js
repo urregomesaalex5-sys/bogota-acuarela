@@ -35,7 +35,7 @@
   // cada trancón frena los tramos que pasan a menos de ~1 km
   function trancar(c, T) {
     c.trancones = T; c.extra.fill(0);
-    if (T.length) for (let e = 0; e < c.nE; e++) { const a = c.e0[e], b = c.e0[e + 1]; let m = 0; for (let k = a; k < b; k++) { let s = 0; for (const t of T) s += (t.f || 2.6) * Math.exp(-((c.ex[k] - t.x) ** 2 + (c.ez[k] - t.z) ** 2) / .5); m += s; } c.extra[e] = m / (b - a) * c.rutas[c.eR[e]].sens; }
+    if (T.length) for (let e = 0; e < c.nE; e++) { const a = c.e0[e], b = c.e0[e + 1]; let m = 0; for (let k = a; k < b; k++) { let s = 0; for (const t of T) { const x = c.ex[k] - t.x, z = c.ez[k] - t.z, d = x * x + z * z; if (d > 5) continue; if (t.dx !== undefined) { const i = Math.min(k, b - 2), dx = c.ex[i + 1] - c.ex[i], dz = c.ez[i + 1] - c.ez[i]; if (dx * t.dx + dz * t.dz < .7 * Math.hypot(dx, dz)) continue; } s += (t.f || 2.6) * Math.exp(-d / .5); } m += s; } c.extra[e] = m / (b - a) * c.rutas[c.eR[e]].sens; }
     for (const P of c.pats) { const a = P.a || (P.a = new Float32Array(P.s.length)); let s = 0; a[0] = 0; for (let j = 1; j < a.length; j++) { s += (P.o[j] - P.o[j - 1]) * (1 + c.extra[P.e[j - 1]]); a[j] = s; } }
   }
   // cuánto se alarga cada ruta a esa hora según su propio horario, frente a su hora más suelta

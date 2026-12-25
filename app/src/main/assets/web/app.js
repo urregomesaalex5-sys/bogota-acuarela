@@ -2,7 +2,7 @@
 (() => {
   const A = window.Nativo; if (!A) return; window.enApp = true; document.documentElement.classList.add('app'); const $ = i => document.getElementById(i), P = (k, v) => v === undefined ? A.lee(k) : A.guarda(k, String(v)); window.__energia = P('energia') || 'ahorro';
   // rutas con el motor en Rust; si todavía no cargó, sigue el de JavaScript, que da lo mismo
-  const js = Nucleo.opciones; Nucleo.opciones = (c, a, b, seg, n = 5) => { try { if (A.motorListo()) { const r = JSON.parse(A.opciones(JSON.stringify({ a: [a.x, a.z], b: [b.x, b.z], seg, dia: c.dia, n, trancones: c.trancones.map(t => [t.x, t.z, t.f || 2.6]) }))); if (Array.isArray(r)) return r; } } catch { } return js(c, a, b, seg, n); };
+  const js = Nucleo.opciones; Nucleo.opciones = (c, a, b, seg, n = 5) => { try { if (A.motorListo()) { const r = JSON.parse(A.opciones(JSON.stringify({ a: [a.x, a.z], b: [b.x, b.z], seg, dia: c.dia, n, trancones: c.trancones.map(t => [t.x, t.z, t.f || 2.6, t.dx || 0, t.dz || 0]) }))); if (Array.isArray(r)) return r; } } catch { } return js(c, a, b, seg, n); };
   navigator.vibrate = p => { A.vibra(JSON.stringify([].concat(p))); return true; };
   // mismos nombres que en Claude, pero con la llave de Croma de cada quien
   const RUTA = { transmilenio_vehicles: 'co/transmilenio/vehicles', transmilenio_alerts: 'co/transmilenio/alerts', transmilenio_stop_arrivals: 'co/transmilenio/stop-arrivals', transmilenio_stops_search: 'co/transmilenio/stops-search', idiger_sab_rainfall: 'co/idiger-sab/rainfall', bogota_agenda_events_search: 'co/bogota-agenda/events-search', web_search: 'global/web-search' }, espera = new Map(); let id = 0;

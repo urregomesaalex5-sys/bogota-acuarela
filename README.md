@@ -24,6 +24,7 @@ La firma sale de los secretos `KEYSTORE_B64` y `KEYSTORE_PASSWORD`. Sin ella no 
 - Construcciones, árboles, parques, agua y relieve: Catastro Distrital, IDECA, Jardín Botánico, IDRD y Acueducto.
 - Horario de TransMilenio del 6 de noviembre de 2026, compilado por [Croma](https://github.com/croma-labs/transmilenio-live) (MIT).
 - Ciudad preparada con [Gemelo de Bogotá](https://github.com/Estado-X/gemelo-bogota) (MIT) y barrios de [Bogotá Amateur Map](https://github.com/dsgonzalezb/bogota-amateur-map).
+- El Ojo: velocidad de las calles calculada en el celular con las posiciones abiertas de los buses de TransMilenio. Carros, solo si pones tu llave: Traffic API de [TomTom](https://developer.tomtom.com) (© TomTom).
 - Datos en vivo: [API de Croma](https://docs.usecroma.com), con la llave de cada persona.
 
 Mapa 3D con [three.js](https://threejs.org) (MIT). Letras Marcellus y Figtree (OFL).
