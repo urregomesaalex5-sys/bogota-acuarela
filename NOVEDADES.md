@@ -1,2 +1,2 @@
-Ahora con TomTom.
-Pon tu llave gratis en Ojo y verás los trancones de carros, choques, vías cerradas y obras. Cada viaje se compara con ir en carro, moto o bici con el tráfico de ese momento, y puedes buscar negocios y direcciones exactas. Al guardar la llave, la app prueba cada servicio y te dice cuál funciona.
+La llave de TomTom ya está a la vista.
+Toca la pestaña Ojo y luego "Pegar mi llave de TomTom". También hay un botón en Personalizar. Con ella ves carros, choques, vías cerradas y obras, y comparas tu viaje en carro, moto o bici.
