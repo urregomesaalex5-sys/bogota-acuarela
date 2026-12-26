@@ -6,6 +6,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
@@ -76,6 +77,55 @@ final class Nativo {
             final String q = "window.__trafico&&__trafico(" + id + ",'" + b + "','" + cod + "')";
             web.post(() -> web.evaluateJavascript(q, null));
         });
+    }
+
+    /** Consulta a TomTom. La página solo elige cuál; la dirección se arma aquí. */
+    @JavascriptInterface public void tomtom(int id, String cual, String args) {
+        red.execute(() -> {
+            String r = "", cod = "red";
+            try {
+                String llave = Util.lee(a, "tomtom");
+                if (!llave.matches("[\\w-]{16,80}")) cod = "llave";
+                else {
+                    HttpURLConnection c = (HttpURLConnection) new URL("https://api.tomtom.com/" + rutaTomTom(cual, new JSONObject(args)) + "&key=" + llave).openConnection();
+                    try {
+                        c.setConnectTimeout(9000);
+                        c.setReadTimeout(15000);
+                        c.setInstanceFollowRedirects(false);
+                        int n = c.getResponseCode();
+                        if (n == 200) { r = texto(c.getInputStream()); cod = ""; }
+                        else if (n == 401 || n == 403) cod = "llave";
+                        else if (n == 429) cod = "cupo";
+                    } finally { c.disconnect(); }
+                }
+            } catch (Exception ignorada) { cod = "red"; }
+            final String q = "window.__tomtom&&__tomtom(" + id + "," + JSONObject.quote(r) + ",'" + cod + "')";
+            web.post(() -> web.evaluateJavascript(q, null));
+        });
+    }
+
+    static String rutaTomTom(String cual, JSONObject o) throws Exception {
+        switch (cual) {
+            case "novedades":
+                return "traffic/services/5/incidentDetails?bbox=-74.25,4.46,-73.99,4.84&language=es-ES&timeValidityFilter=present&fields="
+                    + URLEncoder.encode("{incidents{type,geometry{type,coordinates},properties{iconCategory,magnitudeOfDelay,events{description},from,to,length,delay}}}", "UTF-8");
+            case "ruta": {
+                String modo = o.getString("modo"), sale = o.optString("sale");
+                if (!modo.matches("car|motorcycle|bicycle")) throw new java.io.IOException(modo);
+                if (!sale.isEmpty() && !sale.matches("\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:00-05:00")) throw new java.io.IOException(sale);
+                org.json.JSONArray d = o.getJSONArray("de"), b = o.getJSONArray("a");
+                return "routing/1/calculateRoute/" + d.getDouble(0) + "," + d.getDouble(1) + ":" + b.getDouble(0) + "," + b.getDouble(1)
+                    + "/json?traffic=true&computeTravelTimeFor=all&travelMode=" + modo + (sale.isEmpty() ? "" : "&departAt=" + URLEncoder.encode(sale, "UTF-8"));
+            }
+            case "direccion": case "lugar": {
+                String q = o.getString("q").trim();
+                if (q.isEmpty() || q.length() > 120) throw new java.io.IOException("texto");
+                boolean dir = cual.equals("direccion");
+                return "search/2/" + (dir ? "geocode/" : "search/") + URLEncoder.encode(dir ? q + ", Bogotá" : q, "UTF-8").replace("+", "%20")
+                    + ".json?countrySet=CO&lat=4.65&lon=-74.1&radius=28000&language=es-ES&limit=" + (dir ? 4 : 8);
+            }
+            default: throw new java.io.IOException(cual);
+        }
     }
 
     /** Consulta a Croma con la llave guardada. La llave solo viaja a api.croma.run. */

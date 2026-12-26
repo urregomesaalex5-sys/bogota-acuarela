@@ -1,2 +1,2 @@
-Llegó el Ojo.
-Mide a qué velocidad van las calles con los buses reales, sin llave ni créditos. Muestra los peores trancones con su esquina y cuánto demoran, y la cámara puede patrullarlos sola. "Cómo llegar" ya los cuenta. Si pones una llave gratis de TomTom, también ves los carros.
+Ahora con TomTom.
+Pon tu llave gratis en Ojo y verás los trancones de carros, choques, vías cerradas y obras. Cada viaje se compara con ir en carro, moto o bici con el tráfico de ese momento, y puedes buscar negocios y direcciones exactas. Al guardar la llave, la app prueba cada servicio y te dice cuál funciona.
