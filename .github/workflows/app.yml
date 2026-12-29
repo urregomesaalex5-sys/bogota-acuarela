@@ -43,6 +43,7 @@ jobs:
         env:
           BLOOD: "0.0.26"
           SUMA: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
+          BLOOD_CPU: generic+nocrypto # sirve en cualquier celular de 64 bits
         run: |
           curl -fsSL --retry 3 -o /tmp/blood.tar.gz "https://github.com/anomalyco/blood/releases/download/v$BLOOD/blood-$BLOOD-linux-x86_64.tar.gz"
           echo "$SUMA  /tmp/blood.tar.gz" | sha256sum -c -
@@ -53,6 +54,11 @@ jobs:
           blood check
           blood build motor --emit cdylib --target android-arm64 -o ../app/src/main/jniLibs/arm64-v8a/libsangre.so
           ls -l ../app/src/main/jniLibs/arm64-v8a
+          # una sola instrucción que el celular no conozca cierra la app: aquí se frena
+          D=$(ls "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/llvm-objdump | head -1)
+          "$D" -d --mattr=+all ../app/src/main/jniLibs/arm64-v8a/libsangre.so > /tmp/sangre.txt
+          wc -l < /tmp/sangre.txt
+          if grep -m3 -E "[[:space:]](pmull2?[[:space:]]+\.1q|pmull2?[[:space:]]+v[0-9]+\.1q|aes|sha[0-9]|udot|sdot|cas[a-z]*[[:space:]]|swp[a-z]*[[:space:]]|ldadd|ldset|ldclr|ldapr|crc32|sqrdml)" /tmp/sangre.txt; then echo "::error::El motor en Blood usa instrucciones que no todos los celulares tienen"; exit 1; fi
 
       - name: Preparar firma
         id: firma
