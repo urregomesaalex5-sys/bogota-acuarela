@@ -1,0 +1,819 @@
+namespace viaje
+
+/// Un fix del GPS ya en el plano de la red: km, precisión en km y velocidad en m/s (negativa si no se sabe).
+@derive(Copy)
+pub struct Punto {
+    pub x: f64
+    pub z: f64
+    pub prec: f64
+    pub vel: f64
+}
+
+@derive(Copy, Eq, Show)
+pub enum Fase { Camina, Espera, Abordo, Final, Llego }
+
+@derive(Copy, Eq, Show)
+pub enum Evento { Espera, Abordo, Preparate, Bajate, Pasaste, Transbordo, Final, Llegaste, Viene, Llega }
+
+/// El texto que la app espera en `evento` y en `fase`.
+pub fn Evento.nombre(e: Evento) -> str {
+    match e {
+        .Espera => "espera"
+        .Abordo => "abordo"
+        .Preparate => "preparate"
+        .Bajate => "bajate"
+        .Pasaste => "pasaste"
+        .Transbordo => "transbordo"
+        .Final => "final"
+        .Llegaste => "llegaste"
+        .Viene => "viene"
+        .Llega => "llega"
+    }
+}
+
+pub fn Fase.nombre(f: Fase) -> str {
+    match f {
+        .Camina => "camina"
+        .Espera => "espera"
+        .Abordo => "abordo"
+        .Final => "final"
+        .Llego => "llego"
+    }
+}
+
+/// Un tramo en bus: el trazado punto a punto con sus km y segundos de horario desde la subida.
+priv struct Pierna {
+    p: u64
+    i: u64
+    de: u64
+    a: u64
+    x: Vec<f64>
+    z: Vec<f64>
+    s: Vec<f64>
+    u: Vec<f64>
+    par: Vec<f64>
+}
+
+/// Punto del recorrido: km andados y km de separación.
+@derive(Copy)
+priv struct Cerca {
+    s: f64
+    lat: f64
+}
+
+@derive(Copy)
+priv struct Marca {
+    t: f64
+    g: Punto
+}
+
+@derive(Copy)
+priv struct Muestra {
+    t: f64
+    s: f64
+}
+
+/// Horas leídas en vivo y cuándo se leyeron.
+priv struct Vivo {
+    t: f64
+    horas: Vec<f64>
+}
+
+/// El último bus anunciado: a qué hora pasa, cuántos avisos lleva y cuándo fue el último.
+@derive(Copy)
+priv struct Aviso {
+    hora: f64
+    etapa: u8
+    ultimo: f64
+}
+
+priv struct Proximo {
+    pasa: f64
+    deja: f64
+    luego: Vec<f64>
+    vivo: bool
+}
+
+/// Lo que se necesita para buscar tu bus en vivo; `dia` es el tipo de día del viaje.
+@derive(Copy)
+pub struct Busqueda {
+    pub p: u64
+    pub de: u64
+    pub a: u64
+    pub dia: u64
+}
+
+pub struct Viaje {
+    priv piernas: Vec<Pierna>
+    priv destino: red.Xz
+    priv nombre: str
+    priv plan_fin: f64
+    priv avisar: u64
+    priv dia: u64
+    priv n: u64
+    pub fase: Fase
+    priv s: f64
+    priv ult: Option<Marca>
+    priv hist: std.VecDeque<Muestra>
+    priv cuenta: u64
+    priv quieto: u64
+    priv fuera: f64
+    priv avisado: u8
+    priv t_sube: f64
+    priv inicio: f64
+    priv vivo: Option<Vivo>
+    priv viene: Aviso
+}
+
+priv const SIN_AVISO: Aviso = Aviso { hora: -1000000000.0, etapa: 0, ultimo: -1000000000.0 }
+
+// ---------- el plan ----------
+
+// Se recorre campo por campo porque, como en el original, con claves repetidas manda la última.
+
+priv fn entero(c: std.json.Cursor) -> Option<u64> {
+    let n = c.as_u64() catch { std.json.Bad { .. } => return .None }
+    .Some(n)
+}
+
+priv fn numero(c: std.json.Cursor) -> Option<f64> {
+    let n = c.as_f64() catch { std.json.Bad { .. } => return .None }
+    .Some(n)
+}
+
+priv fn pierna(r: red.Red, t: std.json.Cursor, dia: u64) -> Pierna fails { red.Malo, std.json.Bad } {
+    let p: Option<u64> = .None
+    let i: Option<u64> = .None
+    let de: Option<u64> = .None
+    let a: Option<u64> = .None
+    if t.kind()? == .Object {
+        let it = t
+        while it.next_field()? is .Some(f) {
+            if f.key_eq("p") { p = entero(f.value) }
+            if f.key_eq("i") { i = entero(f.value) }
+            if f.key_eq("de") { de = entero(f.value) }
+            if f.key_eq("a") { a = entero(f.value) }
+        }
+    }
+    let .Some(p) = p else { fail red.Malo { que: "falta p" } }
+    let .Some(i) = i else { fail red.Malo { que: "falta i" } }
+    let .Some(de) = de else { fail red.Malo { que: "falta de" } }
+    let .Some(a) = a else { fail red.Malo { que: "falta a" } }
+    if p >= r.pats.len() || a >= r.pats[p].s.len() || de >= a { fail red.Malo { que: "tramo que no existe" } }
+    Pierna.nueva(r, p, i, de, a, dia)
+}
+
+priv struct Destino {
+    x: Option<f64>
+    z: Option<f64>
+    nombre: str
+}
+
+priv fn destino(d: std.json.Cursor) -> Destino fails { std.json.Bad } {
+    let o = Destino { x: .None, z: .None, nombre: "tu destino" }
+    if d.kind()? != .Object { return o }
+    let it = d
+    while it.next_field()? is .Some(f) {
+        if f.key_eq("x") { o.x = numero(f.value) }
+        if f.key_eq("z") { o.z = numero(f.value) }
+        if f.key_eq("n") { o.nombre = if f.value.kind()? == .Str { f.value.as_str()? } else { "tu destino" } }
+    }
+    o
+}
+
+// El plan lo leía serde_json, que rechaza el documento entero por un número que no cabe en un f64
+// (aunque nadie lo lea) o por 128 niveles de anidación.
+priv fn revisa(c: std.json.Cursor, nivel: u64) fails { red.Malo, std.json.Bad } {
+    let tipo = c.kind()?
+    if tipo == .Number {
+        let _ = c.as_f64()?
+        return
+    }
+    if tipo != .Array && tipo != .Object { return }
+    if nivel >= 127 { fail red.Malo { que: "el plan está dañado" } }
+    let it = c
+    if tipo == .Array {
+        while it.next_elem()? is .Some(v) { revisa(v, nivel + 1)? }
+    } else {
+        while it.next_field()? is .Some(f) { revisa(f.value, nivel + 1)? }
+    }
+}
+
+priv fn leer(r: red.Red, plan: [u8], ahora: f64, dia: u64) -> Viaje fails { red.Malo, std.json.Bad } {
+    let c = std.json.Cursor.new(plan)
+    // todo el texto tiene que ser un solo JSON válido, aunque solo se lean algunas partes;
+    // los sustitutos UTF-16 sueltos, que `Cursor` deja pasar, también lo dañan
+    let todo = std.json.Pull.with_surrogates(plan, .Reject)
+    todo.skip_value()?
+    if !todo.at_end() { fail red.Malo { que: "el plan está dañado" } }
+    revisa(c, 0)?
+
+    let it = c
+    let tramos: Option<std.json.Cursor> = .None
+    let meta: Option<std.json.Cursor> = .None
+    let plan_fin = 0.0
+    let avisar: u64 = 2
+    if c.kind()? == .Object {
+        while it.next_field()? is .Some(f) {
+            if f.key_eq("tramos") { tramos = .Some(f.value) }
+            if f.key_eq("destino") { meta = .Some(f.value) }
+            if f.key_eq("fin") { plan_fin = numero(f.value) ?? 0.0 }
+            if f.key_eq("avisar") { avisar = entero(f.value) ?? 2 }
+        }
+    }
+
+    let .Some(lista) = tramos else { fail red.Malo { que: "sin tramos" } }
+    if lista.kind()? != .Array { fail red.Malo { que: "sin tramos" } }
+    let piernas: Vec<Pierna> = []
+    let cada = lista
+    while cada.next_elem()? is .Some(t) { piernas.push(pierna(r, t, dia)?) }
+
+    let .Some(m) = meta else { fail red.Malo { que: "sin destino" } }
+    let d = destino(m)?
+    let .Some(x) = d.x else { fail red.Malo { que: "sin destino" } }
+    let .Some(z) = d.z else { fail red.Malo { que: "sin destino" } }
+
+    let fase: Fase = if piernas.is_empty() { .Final } else { .Camina }
+    Viaje {
+        piernas, fase, dia, plan_fin, avisar
+        destino: red.Xz { x, z }
+        nombre: d.nombre.clone()
+        n: 0, s: 0.0, ult: .None, hist: std.VecDeque.new(), cuenta: 0, quieto: 0, fuera: 0.0
+        avisado: 0, t_sube: 0.0, inicio: ahora, vivo: .None, viene: SIN_AVISO
+    }
+}
+
+/// plan: {"tramos":[{"p","i","de","a"}...],"destino":{"n","x","z"},"fin":segundos,"avisar":paradas}
+///
+/// `dia` es 0 (entre semana), 1 (sábado) o 2 (domingo); lo que pase de 2 cuenta como 2.
+pub fn Viaje.nuevo(r: red.Red, plan: [u8], ahora: f64, dia: u64) -> Viaje fails { red.Malo } {
+    leer(r, plan, ahora, std.num.min(dia, 2)) catch {
+        std.json.Bad { .. } => fail red.Malo { que: "el plan está dañado" }
+        red.Malo { que } => fail red.Malo { que }
+    }
+}
+
+// ---------- el recorrido ----------
+
+priv fn Pierna.nueva(r: red.Red, p: u64, i: u64, de: u64, a: u64, dia: u64) -> Pierna {
+    let pt = r.pats[p]
+    // un tramo más allá de la bajada, para notar que te pasaste
+    let fin = std.num.min(a + 1, pt.s.len() - 1)
+    let k = if pt.v[dia].k.get_view(i) is .Some(v) { v } else { 1.0 }
+    let q = Pierna { p, i, de, a, x: [], z: [], s: [], u: [], par: [0.0] }
+    let l = 0.0
+    for j in de..fin {
+        let e = pt.e[j]
+        let b0 = r.e0[e]
+        let b1 = r.e0[e + 1]
+        let u0 = (pt.a[j] - pt.a[de]) * k
+        let du = (pt.a[j + 1] - pt.a[j]) * k
+        for g in b0..b1 {
+            if g > b0 || q.x.is_empty() {
+                let d = r.ec[g] / r.el[e]
+                q.x.push(r.ex[g])
+                q.z.push(r.ez[g])
+                q.s.push(l + r.ec[g])
+                q.u.push(u0 + du * d)
+            }
+        }
+        l += r.ec[b1 - 1]
+        q.par.push(l)
+    }
+    q
+}
+
+/// Punto más cercano del recorrido, buscando cerca de donde ibas.
+priv fn Pierna.proyecta(q: Pierna, x: f64, z: f64, s0: f64, atras: f64, adel: f64) -> Cerca {
+    let m = Cerca { s: s0, lat: 1000000000.0 }
+    for i in 1..q.x.len() {
+        if q.s[i] < s0 - atras || q.s[i - 1] > s0 + adel { continue }
+        let dx = q.x[i] - q.x[i - 1]
+        let dz = q.z[i] - q.z[i - 1]
+        let l2 = dx * dx + dz * dz
+        let f = if l2 > 0.0 { std.f64.clamp(((x - q.x[i - 1]) * dx + (z - q.z[i - 1]) * dz) / l2, 0.0, 1.0) } else { 0.0 }
+        let d = std.f64.hypot(q.x[i - 1] + dx * f - x, q.z[i - 1] + dz * f - z)
+        if d < m.lat - 0.000001 { m = Cerca { s: q.s[i - 1] + (q.s[i] - q.s[i - 1]) * f, lat: d } }
+    }
+    m
+}
+
+/// El valor de `ys` donde `xs` (ordenada) vale `v`; `plano` es la fracción si dos puntos coinciden en `xs`.
+priv fn interpola(xs: [f64], ys: [f64], v: f64, plano: f64) -> f64 {
+    if xs.len() < 2 { return 0.0 }
+    let i = std.num.clamp(red.parte(xs, v), 1, xs.len() - 1)
+    let d = xs[i] - xs[i - 1]
+    ys[i - 1] + (ys[i] - ys[i - 1]) * if d > 0.0 { std.f64.clamp((v - xs[i - 1]) / d, 0.0, 1.0) } else { plano }
+}
+
+priv fn Pierna.u_en(q: Pierna, s: f64) -> f64 { interpola(q.s, q.u, s, 0.0) }
+
+priv fn Pierna.s_en(q: Pierna, u: f64) -> f64 { interpola(q.u, q.s, u, 1.0) }
+
+/// Km donde está la parada de bajada.
+priv fn Pierna.fin(q: Pierna) -> f64 { q.par[q.a - q.de] }
+
+// ---------- botones y lo vivo ----------
+
+/// Desde cuántas paradas antes avisar (mínimo una).
+pub fn Viaje.avisar(mut v: Viaje, n: u64) { v.avisar = std.num.max(n, 1) }
+
+priv fn Viaje.sube(mut v: Viaje, t: f64, s: f64) {
+    v.fase = .Abordo
+    v.s = s
+    v.t_sube = t
+    v.hist.clear()
+    v.hist.push_back(Muestra { t, s })
+    v.avisado = 0
+    v.fuera = 0.0
+    v.quieto = 0
+}
+
+priv fn Viaje.baja(mut v: Viaje) {
+    v.n += 1
+    v.vivo = .None
+    v.viene = SIN_AVISO
+    v.cuenta = 0
+    v.hist.clear()
+    v.avisado = 0
+    v.s = 0.0
+    v.fase = if v.n < v.piernas.len() { .Camina } else { .Final }
+}
+
+/// Botones de la burbuja: "subi", "baje", "nosubi", "llegue". Lo que no toca en esta fase se ignora.
+pub fn Viaje.manual(mut v: Viaje, que: str, t: f64) {
+    match que {
+        "subi" if v.fase == .Camina || v.fase == .Espera => {
+            let s = 0.0
+            if v.ult is .Some(u) {
+                let m = v.piernas[v.n].proyecta(u.g.x, u.g.z, 0.0, 1.0, 1.0)
+                if m.lat < 0.12 { s = m.s }
+            }
+            v.sube(t, s)
+        }
+        "baje" if v.fase == .Abordo => v.baja()
+        "nosubi" if v.fase == .Abordo => {
+            v.fase = .Espera
+            v.cuenta = 0
+            v.hist.clear()
+        }
+        "llegue" => v.fase = .Llego
+        _ => {}
+    }
+}
+
+priv fn orden(a: f64, b: f64) -> Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+
+/// Horas leídas en vivo para la parada donde esperas. Valen 7 minutos; después vuelve el horario.
+///
+/// `activa` dice si la ruta tiene buses reportando: entonces un bus del horario que ya debía haber salido y no aparece, no existe.
+pub fn Viaje.en_vivo(mut v: Viaje, t: f64, move horas: Vec<f64>, activa: bool) {
+    horas.retain { h => std.f64.is_finite(h) && h > t - 60.0 && h < t + 7200.0 }
+    horas.sort_by(orden)
+    v.vivo = if horas.is_empty() && !activa { .None } else { .Some(Vivo { t, horas }) }
+}
+
+/// Patrón, subida y bajada del bus que esperas; nada si ya vas a bordo o no queda ninguno.
+pub fn Viaje.busca(v: Viaje) -> Option<Busqueda> {
+    if (v.fase != .Camina && v.fase != .Espera) || v.n >= v.piernas.len() { return .None }
+    let q = v.piernas[v.n]
+    .Some(Busqueda { p: q.p, de: q.de, a: q.a, dia: v.dia })
+}
+
+// ---------- el horario ----------
+
+/// Primer bus del horario que pasa por la subida del tramo `n` desde la hora `desde`, y a qué hora te deja.
+priv fn Viaje.pasa(v: Viaje, r: red.Red, n: u64, desde: f64) -> Option<(f64, f64)> {
+    let q = v.piernas[n]
+    let pt = r.pats[q.p]
+    let viajes = pt.v[v.dia]
+    let primero: Option<u64> = .None
+    let hora = 0.0
+    for i in 0..viajes.s.len() {
+        let h = viajes.hora(i, pt.a[q.de])
+        if h >= desde && (primero.is_none() || h < hora) {
+            primero = .Some(i)
+            hora = h
+        }
+    }
+    let .Some(i) = primero else { return .None }
+    .Some((hora, viajes.hora(i, pt.a[q.a])))
+}
+
+/// Próximo bus del tramo actual: en vivo si la lectura sirve y, si no, del horario.
+priv fn Viaje.proximo(v: Viaje, r: red.Red, t: f64, desde: f64) -> Option<Proximo> {
+    let q = v.piernas[v.n]
+    let pt = r.pats[q.p]
+    if v.vivo is .Some(leido) {
+        if t - leido.t < 420.0 {
+            let reales = leido.horas.view_of()[red.parte(leido.horas, desde)..leido.horas.len()]
+            let sigue = if reales.is_empty() { desde } else { reales[reales.len() - 1] + 240.0 }
+            let dura = if v.pasa(r, v.n, desde) is .Some(h) { h.1 - h.0 } else { pt.a[q.a] - pt.a[q.de] }
+            // después de los reales, los del horario que todavía no han salido
+            let viajes = pt.v[v.dia]
+            let faltan: Vec<f64> = []
+            for i in 0..viajes.s.len() {
+                if viajes.s[i] > t - 60.0 {
+                    let h = viajes.hora(i, pt.a[q.de])
+                    if h >= sigue { faltan.push(h) }
+                }
+            }
+            faltan.sort_by(orden)
+            let todas = reales.to_vec()
+            for i in 0..std.num.min(faltan.len(), 3) { todas.push(faltan[i]) }
+            if !todas.is_empty() {
+                let luego: Vec<f64> = []
+                for i in 1..std.num.min(todas.len(), 4) { luego.push(todas[i]) }
+                return .Some(Proximo { pasa: todas[0], deja: todas[0] + dura, luego, vivo: !reales.is_empty() })
+            }
+        }
+    }
+    let .Some(h) = v.pasa(r, v.n, desde) else { return .None }
+    let luego: Vec<f64> = []
+    let x = h.0
+    for _ in 0..3 {
+        let .Some(y) = v.pasa(r, v.n, x + 1.0) else { break }
+        x = y.0
+        luego.push(x)
+    }
+    .Some(Proximo { pasa: h.0, deja: h.1, luego, vivo: false })
+}
+
+// ---------- cada lectura ----------
+
+priv fn Viaje.parada(v: Viaje, r: red.Red, j: u64) -> red.Xz {
+    let s = r.pats[v.piernas[v.n].p].s[j]
+    red.Xz { x: r.sx[s], z: r.sz[s] }
+}
+
+priv fn lejos(g: Punto, p: red.Xz) -> f64 { std.f64.hypot(g.x - p.x, g.z - p.z) }
+
+/// Paradas que faltan para la bajada.
+priv fn Viaje.faltan(v: Viaje) -> u64 {
+    let q = v.piernas[v.n]
+    let n: u64 = 0
+    for j in 1..=q.a - q.de {
+        if q.par[j] > v.s + 0.025 { n += 1 }
+    }
+    n
+}
+
+/// A pie o esperando: llegar a la parada y notar que ya vas subido.
+priv fn Viaje.a_pie(mut v: Viaje, r: red.Red, t: f64, g: Punto, vel: f64) -> Option<Evento> {
+    let ev: Option<Evento> = .None
+    let q = v.piernas[v.n]
+    let d = lejos(g, v.parada(r, q.de))
+    let m = q.proyecta(g.x, g.z, 0.0, 0.1, 2.5)
+    if v.fase == .Camina && d < 0.05 + std.f64.min(g.prec, 0.04) {
+        v.fase = .Espera
+        ev = .Some(.Espera)
+    }
+    // a bordo: ya pasó la parada, va pegado al recorrido y más rápido que una persona
+    if m.lat < 0.045 + std.f64.min(g.prec, 0.04) && m.s > 0.10 && (vel > 3.4 || (v.cuenta > 0 && m.s > v.s + 0.02 && vel > 2.2)) {
+        v.cuenta += 1
+        v.s = m.s
+        if v.cuenta >= 3 {
+            v.sube(t, m.s)
+            ev = .Some(.Abordo)
+        }
+    } else if vel < 1.8 || m.lat > 0.12 {
+        v.cuenta = 0
+        v.s = m.s
+    }
+    ev
+}
+
+/// A bordo: avanzar por el recorrido (con el horario si no hay GPS), avisar y notar la bajada.
+priv fn Viaje.a_bordo(mut v: Viaje, r: red.Red, t: f64, nueva: Option<Punto>, vel: f64, viejo: f64) -> Option<Evento> {
+    let ev: Option<Evento> = .None
+    let sin = viejo > 45.0
+    let fin = v.piernas[v.n].fin()
+    let separado: Option<f64> = .None
+    if nueva is .Some(g) {
+        let adel = 0.25 + (std.f64.min(viejo, 600.0) + 20.0) * 0.022
+        let m = v.piernas[v.n].proyecta(g.x, g.z, v.s, 0.15, adel)
+        separado = .Some(m.lat)
+        if m.lat < 0.09 + std.f64.min(g.prec, 0.06) {
+            v.s = std.f64.max(v.s, m.s - 0.03)
+            v.fuera = 0.0
+        } else if v.fuera == 0.0 {
+            v.fuera = t
+        }
+    } else if sin && v.hist.back() is .Some(h) {
+        let q = v.piernas[v.n]
+        v.s = std.f64.max(v.s, std.f64.min(q.s_en(q.u_en(h.s) + (t - h.t)), fin - 0.05))
+    }
+    if !sin && nueva.is_some() {
+        v.hist.push_back(Muestra { t, s: v.s })
+        while v.hist.front() is .Some(h) && t - h.t > 330.0 {
+            let _ = v.hist.pop_front()
+        }
+    }
+
+    // si se cumplen varios avisos a la vez solo sale el último, como en el original
+    let falt = v.faltan()
+    let dist = fin - v.s
+    if v.avisado < 1 && falt <= v.avisar && falt > 0 {
+        v.avisado = 1
+        ev = .Some(.Preparate)
+    }
+    if v.avisado < 2 && (dist < 0.32 || falt == 0) {
+        v.avisado = 2
+        ev = .Some(.Bajate)
+    }
+    if v.avisado < 3 && v.s > fin + 0.14 {
+        v.avisado = 3
+        ev = .Some(.Pasaste)
+    }
+
+    if nueva is .Some(g) {
+        let d = lejos(g, v.parada(r, v.piernas[v.n].a))
+        if d < 0.13 && vel < 2.0 && dist < 0.10 {
+            v.quieto += 1
+        } else if vel > 4.0 {
+            v.quieto = 0
+        }
+        // se bajó: anda a paso de persona junto a la parada, o se aleja a pie del recorrido
+        let aparte = if separado is .Some(l) { l > 0.03 } else { false }
+        if v.quieto >= 9 || (v.quieto >= 3 && aparte) || (v.avisado >= 2 && v.fuera > 0.0 && vel < 2.2 && t - v.fuera > 15.0) {
+            v.baja()
+            ev = .Some(if v.fase == .Camina { .Transbordo } else { .Final })
+        }
+    }
+    ev
+}
+
+/// Aviso de que ya viene: a 3 minutos, y otra vez cuando está por llegar si ya estás en la parada.
+priv fn Viaje.ya_viene(mut v: Viaje, t: f64, hora: f64, libre: bool) -> Option<Evento> {
+    if std.f64.abs(hora - v.viene.hora) > 90.0 { v.viene.etapa = 0 }
+    v.viene.hora = hora
+    let d = hora - t
+    if !libre || v.cuenta != 0 { return .None }
+    if v.fase == .Espera && d <= 40.0 && v.viene.etapa < 2 {
+        v.viene.etapa = 2
+        v.viene.ultimo = t
+        return .Some(.Llega)
+    }
+    if d <= 180.0 && d > 50.0 && v.viene.etapa < 1 && t - v.viene.ultimo > 240.0 {
+        v.viene.etapa = 1
+        v.viene.ultimo = t
+        return .Some(.Viene)
+    }
+    .None
+}
+
+/// Avanza el viaje con una lectura (o sin ella) y devuelve el estado en el JSON que pinta la app.
+pub fn Viaje.paso(mut v: Viaje, r: red.Red, t: f64, gps: Option<Punto>) -> str {
+    let nueva: Option<Punto> = .None
+    if gps is .Some(g) && g.prec < 0.2 { nueva = .Some(g) }
+    // velocidad: la del GPS, o la que sale de los dos últimos puntos
+    let vel = 0.0
+    if nueva is .Some(g) {
+        vel = std.f64.max(g.vel, 0.0)
+        if v.ult is .Some(u) && g.vel < 0.0 && t > u.t {
+            vel = std.f64.hypot(g.x - u.g.x, g.z - u.g.z) * 1000.0 / (t - u.t)
+        }
+        v.ult = .Some(Marca { t, g })
+    }
+    let viejo = if v.ult is .Some(u) { t - u.t } else { 1000000000.0 }
+
+    let ev: Option<Evento> = .None
+    match v.fase {
+        .Camina | .Espera => if nueva is .Some(g) { ev = v.a_pie(r, t, g, vel) }
+        .Abordo => ev = v.a_bordo(r, t, nueva, vel, viejo)
+        .Final | .Llego => {}
+    }
+    if v.fase == .Final && nueva is .Some(g) {
+        if lejos(g, v.destino) < 0.045 + std.f64.min(g.prec, 0.03) {
+            v.fase = .Llego
+            ev = .Some(.Llegaste)
+        }
+    }
+
+    let prox: Option<Proximo> = .None
+    if v.fase == .Camina || v.fase == .Espera {
+        let w = if v.fase == .Espera {
+            0.0
+        } else if v.ult is .Some(u) {
+            lejos(u.g, v.parada(r, v.piernas[v.n].de)) * red.PIE
+        } else {
+            0.0
+        }
+        prox = v.proximo(r, t, t + w - 20.0)
+        if prox is .Some(p) {
+            let aviso = v.ya_viene(t, p.pasa, ev.is_none())
+            if aviso.is_some() { ev = aviso }
+        }
+    }
+    v.escribe(r, t, ev, viejo > 45.0, vel, prox)
+}
+
+// ---------- el JSON de salida ----------
+
+/// Un objeto JSON que se va armando campo por campo. Los números que no son finitos salen como `null`.
+priv struct Objeto {
+    s: str
+}
+
+priv fn Objeto.clave(mut o: Objeto, k: str) {
+    o.s.push(if o.s.is_empty() { "{\"" } else { ",\"" })
+    o.s.push(k)
+    o.s.push("\":")
+}
+
+priv fn Objeto.valor(mut o: Objeto, x: f64) {
+    if std.f64.is_finite(x) { std.text.push_f64_shortest(mut o.s, x) } else { o.s.push("null") }
+}
+
+priv fn Objeto.num(mut o: Objeto, k: str, x: f64) {
+    o.clave(k)
+    o.valor(x)
+}
+
+priv fn Objeto.quiza(mut o: Objeto, k: str, x: Option<f64>) {
+    o.clave(k)
+    if x is .Some(n) { o.valor(n) } else { o.s.push("null") }
+}
+
+priv fn Objeto.entero(mut o: Objeto, k: str, x: u64) {
+    o.clave(k)
+    std.text.push_u64(mut o.s, x)
+}
+
+priv fn Objeto.si(mut o: Objeto, k: str, x: bool) {
+    o.clave(k)
+    o.s.push(if x { "true" } else { "false" })
+}
+
+priv fn Objeto.texto(mut o: Objeto, k: str, x: str) {
+    o.clave(k)
+    o.s.push(std.json.encode(x))
+}
+
+priv fn Objeto.lista(mut o: Objeto, k: str, l: [f64]) {
+    o.clave(k)
+    o.s.push("[")
+    for i in 0..l.len() {
+        if i > 0 { o.s.push(",") }
+        o.valor(l[i])
+    }
+    o.s.push("]")
+}
+
+priv fn Objeto.cierra(move o: Objeto) -> str {
+    let s = o.s.clone()
+    s.push("}")
+    s
+}
+
+/// Cuánto más lento (o rápido) va el bus que su horario en los últimos minutos, y su velocidad en km/h.
+priv fn Viaje.ritmo(v: Viaje) -> (f64, Option<f64>) {
+    let .Some(a) = v.hist.front() else { return (1.0, .None) }
+    let .Some(b) = v.hist.back() else { return (1.0, .None) }
+    let q = v.piernas[v.n]
+    let dt = b.t - a.t
+    if dt < 40.0 { return (1.0, .None) }
+    let du = std.f64.max(q.u_en(b.s) - q.u_en(a.s), 0.0)
+    (std.f64.clamp((dt + 240.0) / (du + 240.0), 0.6, 2.6), .Some((b.s - a.s) / dt * 3600.0))
+}
+
+/// Campos de `camina` y `espera`. Devuelve la hora en que ese bus te deja (NaN si no hay).
+priv fn Viaje.escribe_parada(v: Viaje, r: red.Red, mut o: Objeto, prox: Option<Proximo>) -> f64 {
+    let q = v.piernas[v.n]
+    let pt = r.pats[q.p]
+    let p = v.parada(r, q.de)
+    if v.ult is .Some(u) { o.num("metros", std.f64.round(lejos(u.g, p) * 1250.0)) } else { o.quiza("metros", .None) }
+    o.texto("sube", r.par[pt.s[q.de]])
+    o.texto("baja", r.par[pt.s[q.a]])
+    o.entero("paradas", q.a - q.de)
+    o.si("pregunta", v.cuenta > 0)
+    o.num("sube_x", p.x)
+    o.num("sube_z", p.z)
+    let .Some(h) = prox else {
+        o.quiza("bus", .None)
+        return std.f64.NAN
+    }
+    o.num("bus", h.pasa)
+    o.lista("luego", h.luego)
+    o.si("vivo", h.vivo)
+    h.deja
+}
+
+/// Campos de `abordo`. Devuelve la hora estimada de bajada.
+priv fn Viaje.escribe_abordo(v: Viaje, r: red.Red, mut o: Objeto, t: f64) -> f64 {
+    let q = v.piernas[v.n]
+    let pt = r.pats[q.p]
+    let f = v.faltan()
+    let (ritmo, kmh) = v.ritmo()
+    let fin = q.fin()
+    let en_fin = std.num.min(red.parte(q.s, fin), q.u.len() - 1)
+    let eta = t + std.f64.max(q.u[en_fin] - q.u_en(v.s), 0.0) * ritmo
+    let horas = std.f64.max(q.u_en(fin) / 3600.0, 0.001)
+    let vh = fin / horas
+    let lento = false
+    if v.hist.front() is .Some(h) && t - h.t > 170.0 {
+        if kmh is .Some(k) { lento = k < 8.0 && k < vh * 0.5 }
+    }
+    o.entero("faltan", f)
+    o.entero("paradas", q.a - q.de)
+    o.texto("baja", r.par[pt.s[q.a]])
+    o.texto("prox", r.par[pt.s[std.num.min(q.a + 1 - std.num.max(f, 1), q.a)]])
+    o.num("metros", std.f64.round(std.f64.max(fin - v.s, 0.0) * 1000.0))
+    o.num("eta_baja", std.f64.round(eta))
+    o.num("ritmo", std.f64.round(ritmo * 100.0) / 100.0)
+    if kmh is .Some(k) { o.num("kmh", std.f64.round(k)) } else { o.quiza("kmh", .None) }
+    o.num("kmh_horario", std.f64.round(vh))
+    o.si("pasado", v.avisado >= 3)
+    o.num("hecho", std.f64.clamp(v.s / fin, 0.0, 1.0))
+    o.num("trayecto", std.f64.round(t - v.t_sube))
+    o.si("lento", lento)
+    o.si("desviado", v.fuera > 0.0 && t - v.fuera > 40.0)
+    eta
+}
+
+/// Lo que falta después de `eta`: caminar, esperar el siguiente bus del horario y llegar.
+priv fn Viaje.despues(v: Viaje, r: red.Red, mut o: Objeto, desde: u64, desde_hora: f64) -> f64 {
+    let eta = desde_hora
+    for n in desde..v.piernas.len() {
+        let a = v.piernas[n - 1]
+        let b = v.piernas[n]
+        let x = r.pats[a.p].s[a.a]
+        let y = r.pats[b.p].s[b.de]
+        let w = std.f64.hypot(r.sx[x] - r.sx[y], r.sz[x] - r.sz[y]) * red.PIE
+        if n == desde {
+            let cambio = Objeto { s: "" }
+            cambio.texto("sube", r.par[y])
+            cambio.texto("ruta", r.codigo(b.p).to_owned())
+            o.clave("transbordo")
+            o.s.push(cambio.cierra())
+        }
+        if v.pasa(r, n, eta + w + 60.0) is .Some(h) {
+            eta = h.1
+        } else {
+            eta = std.f64.NAN
+            break
+        }
+    }
+    if !v.piernas.is_empty() {
+        let q = v.piernas[v.piernas.len() - 1]
+        let s = r.pats[q.p].s[q.a]
+        eta += std.f64.hypot(r.sx[s] - v.destino.x, r.sz[s] - v.destino.z) * red.PIE
+    }
+    eta
+}
+
+priv fn Viaje.escribe(v: Viaje, r: red.Red, t: f64, ev: Option<Evento>, sin: bool, vel: f64, prox: Option<Proximo>) -> str {
+    let o = Objeto { s: "" }
+    o.clave("evento")
+    if ev is .Some(e) { o.s.push(std.json.encode(e.nombre())) } else { o.s.push("null") }
+    o.texto("fase", v.fase.nombre())
+    o.si("sin_gps", sin)
+    o.num("vel", std.f64.round(vel * 3.6))
+    o.entero("pierna", v.n)
+    o.entero("piernas", v.piernas.len())
+    o.texto("destino", v.nombre)
+    if v.fase != .Abordo {
+        o.si("lento", false)
+        o.si("desviado", false)
+    }
+
+    let eta = t
+    let desde = v.n
+    match v.fase {
+        .Camina | .Espera => {
+            eta = v.escribe_parada(r, mut o, prox)
+            desde += 1
+        }
+        .Abordo => {
+            eta = v.escribe_abordo(r, mut o, t)
+            desde += 1
+        }
+        .Final => {
+            if v.ult is .Some(u) {
+                let d = lejos(u.g, v.destino)
+                o.num("metros", std.f64.round(d * 1250.0))
+                eta = t + d * red.PIE
+            } else {
+                o.quiza("metros", .None)
+            }
+        }
+        .Llego => {
+            o.num("total", std.f64.round(t - v.inicio))
+            return o.cierra()
+        }
+    }
+
+    if v.fase != .Final && std.f64.is_finite(eta) {
+        eta = v.despues(r, mut o, desde, eta)
+    }
+    if std.f64.is_finite(eta) {
+        o.num("llegada", std.f64.round(eta))
+        if v.plan_fin > 0.0 { o.num("tarde", std.f64.round((eta - v.plan_fin) / 60.0)) }
+    }
+    if v.n < v.piernas.len() {
+        let q = v.piernas[v.n]
+        o.texto("ruta", r.codigo(q.p).to_owned())
+        o.entero("viaje", q.i)
+    }
+    o.cierra()
+}

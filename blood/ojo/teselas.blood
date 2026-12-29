@@ -1,0 +1,336 @@
+/// Teselas vectoriales de tráfico de TomTom (`flow/relative`, formato Mapbox Vector Tile), como las lee
+/// `ojo-ui.js`. Los bytes vienen de la red: nada de lo que traigan puede tumbar el programa.
+namespace ojo
+
+pub const ZOOM_CARROS: u64 = 12
+
+priv const KZ: f64 = 110.57
+
+/// Una línea de una vía dentro de su tesela, en fracciones de la tesela (0 a 1, con algo de margen).
+pub struct Linea {
+    /// Velocidad de ahora entre la de vía libre.
+    pub nivel: f64
+    pub cerrada: bool
+    pub u: Vec<f64>
+    pub w: Vec<f64>
+}
+
+/// La misma línea ya en km del mapa, con puntos cada 200 m como mucho.
+pub struct Carril {
+    pub nivel: f64
+    pub cerrada: bool
+    pub x: Vec<f64>
+    pub z: Vec<f64>
+}
+
+// Un campo de protobuf: `ini..fin` es su contenido cuando es de largo variable; si no, `fin` es -1
+// (número, en `v`), -5 (4 bytes) o -1.5 (8 bytes), como los avisa el original.
+@derive(Copy)
+priv struct Campo {
+    n: i32
+    ini: u64
+    fin: f64
+    v: f64
+}
+
+@derive(Copy)
+priv struct Pb {
+    p: u64
+}
+
+// Leer después del final da ceros, que es lo que hace JavaScript.
+priv fn Pb.num(mut s: Pb, b: [u8]) -> f64 {
+    let r = 0.0
+    let peso = 1.0
+    while true {
+        let x: u8 = if s.p < b.len() { b[s.p] } else { 0 }
+        s.p += 1
+        r += (x & 127).to_f64() * peso
+        peso *= 128.0
+        if x <= 127 { break }
+    }
+    r
+}
+
+// El `ToInt32` de JavaScript: los campos se distinguen con `k >> 3` y `k & 7` de un número sin tope.
+priv fn a_i32(v: f64) -> i32 {
+    if !v.is_finite() { return 0 }
+    std.f64.trunc(v % 4294967296.0).to_i64().to_i32()
+}
+
+// El siguiente campo de un mensaje que termina en `f0`. En una tesela cortada, los largos prometen más de
+// lo que hay y el original rellena con ceros: aquí también, hasta 64 KiB (sin tope se cuelga).
+priv fn Pb.campo(mut s: Pb, b: [u8], f0: u64) -> Option<Campo> fails { Danado } {
+    if s.p >= f0 { return .None }
+    let k = a_i32(s.num(b))
+    let n = k >> 3
+    let t = k & 7
+    if t == 2 {
+        let l = s.num(b)
+        let ini = s.p
+        let q = menor(ini.to_f64() + l, (b.len() + 65536).to_f64()).to_u64()
+        s.p = std.num.max(q, ini)
+        return .Some(Campo { n, ini, fin: s.p.to_f64(), v: 0.0 })
+    }
+    if t == 0 {
+        let v = s.num(b)
+        return .Some(Campo { n, ini: s.p, fin: -1.0, v })
+    }
+    if t == 5 {
+        let ini = s.p
+        s.p += 4
+        return .Some(Campo { n, ini, fin: -5.0, v: 0.0 })
+    }
+    if t == 1 {
+        let ini = s.p
+        s.p += 8
+        return .Some(Campo { n, ini, fin: -1.5, v: 0.0 })
+    }
+    fail Danado { que: "tesela" }
+}
+
+// El contenido de un campo como mensaje: si no era de largo variable, está vacío.
+priv fn Campo.dentro(c: Campo) -> (Pb, u64) {
+    (Pb { p: c.ini }, if c.fin < 0.0 { 0 } else { c.fin.to_u64() })
+}
+
+// El `subarray` del original, que con un final negativo cuenta desde atrás.
+priv fn Campo.texto(c: Campo, b: [u8]) -> [u8] from { b } {
+    let n = b.len()
+    let atras: u64 = if c.fin == -5.0 { 5 } else { 1 }
+    let fin = if c.fin < 0.0 { n - std.num.min(n, atras) } else { std.num.min(n, c.fin.to_u64()) }
+    let ini = std.num.min(n, c.ini)
+    b[ini..std.num.max(ini, fin)]
+}
+
+// Un valor de la tabla de la capa: solo importa si es un número.
+@derive(Copy)
+priv enum Valor {
+    Numero(f64)
+    Nada
+}
+
+priv fn valor(b: [u8], c: Campo) -> Valor fails { Danado } {
+    let (s, f0) = c.dentro()
+    let q = Valor.Nada
+    while s.campo(b, f0)? is .Some(d) {
+        // El original arma un DataView en cada campo y revienta si la posición ya se salió.
+        if d.ini > b.len() { fail Danado { que: "tesela cortada" } }
+        q = if d.n == 1 {
+            .Nada
+        } else if d.n == 2 {
+            .Numero(std.f32.from_bits(leer(b, d.ini, 4)?.to_u32()).to_f64())
+        } else if d.n == 3 {
+            .Numero(std.f64.from_bits(leer(b, d.ini, 8)?))
+        } else if d.fin == -1.0 {
+            .Numero(d.v)
+        } else {
+            .Nada
+        }
+    }
+    q
+}
+
+priv fn leer(b: [u8], p: u64, n: u64) -> u64 fails { Danado } {
+    if p + n > b.len() { fail Danado { que: "tesela cortada" } }
+    let v: u64 = 0
+    for i in 0..n { v |= b[p + i].to_u64() << (8 * i) }
+    v
+}
+
+priv struct Via {
+    etiquetas: Vec<f64>
+    geometria: Vec<f64>
+    clase: f64
+}
+
+priv fn via(b: [u8], c: Campo) -> Via fails { Danado } {
+    let (s, f0) = c.dentro()
+    let q = Via { etiquetas: [], geometria: [], clase: 0.0 }
+    while s.campo(b, f0)? is .Some(d) {
+        if d.n == 3 {
+            q.clase = if d.fin == -1.0 { d.v } else { std.f64.NAN }
+        } else if d.n == 2 || d.n == 4 {
+            let (r, f) = d.dentro()
+            while r.p < f {
+                if d.n == 2 { q.etiquetas.push(r.num(b)) } else { q.geometria.push(r.num(b)) }
+            }
+        }
+    }
+    q
+}
+
+// Un índice de JavaScript: fuera de la lista (o con decimales) no hay nada.
+priv fn indice(v: f64, n: u64) -> Option<u64> {
+    if v >= 0.0 && v < n.to_f64() && std.f64.floor(v) == v { .Some(v.to_u64()) } else { .None }
+}
+
+priv fn sin_bom(t: [u8]) -> [u8] from { t } {
+    if t.len() >= 3 && t[0] == 0xef && t[1] == 0xbb && t[2] == 0xbf { t[3..t.len()] } else { t }
+}
+
+// Sin importar mayúsculas, como `/flow/i`.
+priv fn dice_flujo(t: [u8]) -> bool {
+    for i in 0..t.len() {
+        if i + 4 <= t.len() && (t[i] | 32) == 'f' && (t[i + 1] | 32) == 'l' && (t[i + 2] | 32) == 'o' && (t[i + 3] | 32) == 'w' {
+            return true
+        }
+    }
+    false
+}
+
+@inline
+priv fn zigzag(v: f64) -> f64 {
+    let r = v % 2.0
+    if r != 0.0 && !r.is_nan() { -(v + 1.0) / 2.0 } else { v / 2.0 }
+}
+
+// Recorre la geometría de una vía y agrega sus líneas. Si los comandos prometen más puntos de los que
+// vienen, se corta ahí (el original seguiría llenando de NaN).
+priv fn trazar(g: [f64], ext: f64, nivel: f64, cerrada: bool, mut salida: Vec<Linea>) fails { Danado } {
+    let x = 0.0
+    let y = 0.0
+    let abierta = false
+    let i: u64 = 0
+    while i < g.len() {
+        let h = g[i]
+        i += 1
+        let op = a_i32(h) & 7
+        let n = std.f64.floor(h / 8.0)
+        let j = 0.0
+        while j < n && op != 7 && i < g.len() {
+            x += zigzag(g[i])
+            y += if i + 1 < g.len() { zigzag(g[i + 1]) } else { std.f64.NAN }
+            i += 2
+            if op == 1 {
+                salida.push(Linea { nivel, cerrada, u: [x / ext], w: [y / ext] })
+                abierta = true
+            } else {
+                if !abierta { fail Danado { que: "línea sin comienzo" } }
+                let k = salida.len() - 1
+                salida[k].u.push(x / ext)
+                salida[k].w.push(y / ext)
+            }
+            j += 1.0
+        }
+    }
+}
+
+priv fn capa(b: [u8], c: Campo, mut salida: Vec<Linea>) fails { Danado } {
+    let (s, f0) = c.dentro()
+    let claves: Vec<Campo> = []
+    let valores: Vec<Valor> = []
+    let vias: Vec<Via> = []
+    let es_flujo = false
+    let ext = 4096.0
+    while s.campo(b, f0)? is .Some(d) {
+        if d.n == 1 {
+            es_flujo = dice_flujo(d.texto(b))
+        } else if d.n == 3 {
+            claves.push(d)
+        } else if d.n == 4 {
+            valores.push(valor(b, d)?)
+        } else if d.n == 5 {
+            ext = if d.fin == -1.0 { d.v } else { std.f64.NAN }
+        } else if d.n == 2 {
+            vias.push(via(b, d)?)
+        }
+    }
+    if !es_flujo { return }
+    for i in 0..vias.len() {
+        if vias[i].clase != 2.0 { continue }
+        let nivel = 1.0
+        let cerrada = false
+        let t: u64 = 0
+        while t < vias[i].etiquetas.len() {
+            if indice(vias[i].etiquetas[t], claves.len()) is .Some(k) {
+                let nombre = sin_bom(claves[k].texto(b))
+                let es_nivel = nombre == std.bytes.of_str("traffic_level").view_of()
+                let es_cierre = nombre == std.bytes.of_str("road_closure").view_of()
+                if es_nivel || es_cierre {
+                    let v = Valor.Nada
+                    if t + 1 < vias[i].etiquetas.len() {
+                        if indice(vias[i].etiquetas[t + 1], valores.len()) is .Some(w) { v = valores[w] }
+                    }
+                    if es_nivel {
+                        nivel = match v {
+                            .Numero(f) if f.is_finite() => f
+                            _ => 1.0
+                        }
+                    } else {
+                        cerrada = match v {
+                            .Numero(f) => f == 1.0
+                            .Nada => false
+                        }
+                    }
+                }
+            }
+            t += 2
+        }
+        trazar(vias[i].geometria, ext, nivel, cerrada, mut salida)?
+    }
+}
+
+/// Las líneas de la capa de flujo de una tesela. Falla si está dañada: la app la descarta entera.
+pub fn tesela(b: [u8]) -> Vec<Linea> fails { Danado } {
+    let salida: Vec<Linea> = []
+    let s = Pb { p: 0 }
+    while s.campo(b, b.len())? is .Some(c) {
+        if c.n == 3 { capa(b, c, mut salida)? }
+    }
+    salida
+}
+
+priv fn lon(x: f64) -> f64 { x / 4096.0 * 360.0 - 180.0 }
+
+priv fn lat(y: f64) -> f64 {
+    std.f64.atan(std.f64.sinh(std.f64.PI * (1.0 - 2.0 * y / 4096.0))) * 180.0 / std.f64.PI
+}
+
+/// Lleva a km una línea de la tesela `(tx, ty)` de zoom 12 y le mete puntos cada 200 m.
+pub fn Linea.en_km(l: Linea, tx: f64, ty: f64) -> Carril {
+    let kx = 111.32 * std.f64.cos(4.65 * std.f64.PI / 180.0)
+    let xs = Vec.with_capacity<f64>(l.u.len())
+    let zs = Vec.with_capacity<f64>(l.u.len())
+    for i in 0..std.num.min(l.u.len(), l.w.len()) {
+        let x = (lon(tx + l.u[i]) + 74.1) * kx
+        let z = -(lat(ty + l.w[i]) - 4.65) * KZ
+        let k = xs.len()
+        if k > 0 {
+            let x0 = xs[k - 1]
+            let z0 = zs[k - 1]
+            let n = std.f64.ceil(hipot(x - x0, z - z0) / 0.2)
+            // Con una tesela absurda (extensión 0) el original se queda sin memoria aquí.
+            if n <= 10000.0 {
+                let m = 1.0
+                while m < n {
+                    xs.push(x0 + (x - x0) * m / n)
+                    zs.push(z0 + (z - z0) * m / n)
+                    m += 1.0
+                }
+            }
+        }
+        xs.push(x)
+        zs.push(z)
+    }
+    Carril { nivel: l.nivel, cerrada: l.cerrada, x: xs, z: zs }
+}
+
+/// El color de una vía de carros: rojo si está cerrada o va muy por debajo de lo normal.
+pub fn color_carro(nivel: f64, cerrada: bool) -> (f64, f64, f64) {
+    calor(if cerrada { 0.0 } else { 8.0 + 18.0 * menor(1.0, mayor(0.0, (nivel - 0.3) / 0.55)) })
+}
+
+/// Qué parte de los km leídos va a menos de la mitad de lo normal (o cerrada).
+pub fn lento_carros(c: [Carril]) -> f64 {
+    let kl = 0.0
+    let kt = 0.0
+    for q in c {
+        for i in 1..q.x.len() {
+            let d = hipot(q.x[i] - q.x[i - 1], q.z[i] - q.z[i - 1])
+            kt += d
+            if q.nivel < 0.5 || q.cerrada { kl += d }
+        }
+    }
+    if kt != 0.0 && !kt.is_nan() { kl / kt } else { 0.0 }
+}

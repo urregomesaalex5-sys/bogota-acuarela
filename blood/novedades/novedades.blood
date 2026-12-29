@@ -1,0 +1,127 @@
+// Qué está pasando en Bogotá. Las llamadas de red se hacen afuera: aquí entran las respuestas ya
+// leídas, la hora y las tablas, y sale lo mismo que devolvía `leer` en `ahora.js`.
+namespace novedades
+
+/// Todo lo que se prepara una sola vez: las expresiones, el índice de cruces y las tablas.
+pub struct Lector {
+    pub sitios: Sitios
+    pub tablas: Tablas
+    pub fechas: PatFechas
+    pub pp: PatPaginas
+    pub pn: PatNoticias
+    pub pr: PatRedaccion
+    pub pt: PatTransmilenio
+    pub pg: PatLugares
+}
+
+pub fn Lector.new(move mapa: Mapa, move tablas: Tablas) -> Lector fails { regex.Refused } {
+    let sitios = Sitios { mapa, vias: PatVias.new()?, pat: PatCruces.new()? }
+    Lector {
+        sitios,
+        tablas,
+        fechas: PatFechas.new()?,
+        pp: PatPaginas.new()?,
+        pn: PatNoticias.new()?,
+        pr: PatRedaccion.new()?,
+        pt: PatTransmilenio.new()?,
+        pg: PatLugares.new()?,
+    }
+}
+
+/// Las respuestas de las herramientas, como llegaron. Lo que no llegó queda vacío.
+pub struct Respuestas {
+    pub alertas: str = ""
+    pub lluvia: str = ""
+    pub agenda: str = ""
+    pub movilidad: str = ""
+    pub viales: str = ""
+    pub cierres: str = ""
+}
+
+pub struct Ahora {
+    pub cuando: str
+    pub items: Vec<Item>
+    pub errores: Vec<str>
+}
+
+// La respuesta solo sirve si es JSON y trae el arreglo que se espera.
+priv fn pedir(texto: str, que: str, clave: str, mut errores: Vec<str>) -> Option<std.json.Value> {
+    if !texto.is_empty() {
+        let leido = try std.json.decode_value_bytes(hay(texto).view_of(), 128)
+        if leido is .Ok(v) {
+            if campo(v, clave).is_array() { return .Some(v.clone()) }
+        }
+    }
+    let e: str = "No se pudo leer: "
+    e.push(que)
+    errores.push(e)
+    .None
+}
+
+priv fn agregar(move r: Result<Vec<Item>, Ilegible>, que: str, mut items: Vec<Item>, mut errores: Vec<str>) {
+    match move r {
+        .Ok(v) => {
+            for x in move v { items.push(move x) }
+        }
+        .Err(_) => {
+            let e: str = "No se pudo interpretar: "
+            e.push(que)
+            errores.push(e)
+        }
+    }
+}
+
+/// `cuando` es el instante de la consulta en milisegundos desde 1970.
+pub fn Lector.leer(l: Lector, r: Respuestas, cuando: i64) -> Ahora {
+    let errores: Vec<str> = []
+    let alertas = pedir(r.alertas, "alertas de TransMilenio", "alerts", mut errores)
+    let lluvia = pedir(r.lluvia, "lluvia", "stations", mut errores)
+    let agenda = pedir(r.agenda, "agenda de eventos", "results", mut errores)
+    let n1 = pedir(r.movilidad, "noticias de movilidad", "results", mut errores)
+    let n2 = pedir(r.viales, "novedades viales", "results", mut errores)
+    let n3 = pedir(r.cierres, "cierres y manifestaciones", "results", mut errores)
+    let items: Vec<Item> = []
+    if n1.is_some() || n2.is_some() || n3.is_some() {
+        let resultados: Vec<std.json.Value> = []
+        for n in [move n1, move n2, move n3] {
+            if n is .Some(v) {
+                for x in elementos(campo(v, "results")) { resultados.push(x.clone()) }
+            }
+        }
+        agregar(try l.noticias(resultados, cuando), "noticias", mut items, mut errores)
+    }
+    if alertas is .Some(v) { agregar(try l.alertas(v, cuando), "alertas de TransMilenio", mut items, mut errores) }
+    if lluvia is .Some(v) { agregar(try l.lluvia(v, cuando), "lluvia", mut items, mut errores) }
+    if agenda is .Some(v) { agregar(try l.eventos(v, cuando), "agenda", mut items, mut errores) }
+    Ahora { cuando: iso_bog(cuando), items, errores }
+}
+
+/// El sitio de un texto suelto; `contexto` es la vía que ya se venía nombrando.
+pub fn Lector.ubicar(l: Lector, texto: str, contexto: str) -> Option<Lugar> {
+    let ctx: Option<Mencion> = .None
+    if !contexto.is_empty() {
+        let ms = l.sitios.menciones(contexto)
+        if ms.len() > 0 { ctx = .Some(ms[0].clone()) }
+    }
+    let r = l.sitios.ubicar(limpio(texto, 500), ctx)?
+    if r.p.is_none() { return .None }
+    .Some(r)
+}
+
+pub fn Ahora.json(a: Ahora) -> str {
+    let o = std.bytes.Bytes.with_capacity(4096)
+    o.push_str("{\"cuando\":")
+    o.push_str(std.json.encode(a.cuando))
+    o.push_str(",\"items\":[")
+    for i in 0..a.items.len() {
+        if i > 0 { o.push_str(",") }
+        a.items[i].json(mut o)
+    }
+    o.push_str("],\"errores\":[")
+    for i in 0..a.errores.len() {
+        if i > 0 { o.push_str(",") }
+        o.push_str(std.json.encode(a.errores[i]))
+    }
+    o.push_str("]}")
+    o.into_str_lossy()
+}

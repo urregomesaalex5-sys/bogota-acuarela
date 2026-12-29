@@ -1,0 +1,140 @@
+namespace direcciones
+
+// Respuestas del direcciones.js original: ver genera.js junto a ellas.
+priv const ORO: str = "/home/claude/blood/oro/direcciones"
+priv const DATOS: str = "../app/src/main/assets/web/direcciones.json"
+
+priv fn datos() -> Direcciones needs { std.sys.Fs } fails { std.sys.IoError, red.Malo } {
+    Direcciones.de_json(std.sys.Fs.read(DATOS)?)?
+}
+
+priv fn igual(a: f64, b: f64) -> bool { std.f64.abs(a - b) <= 0.000001 * std.f64.max(1.0, std.f64.abs(b)) }
+
+priv fn eje(s: str) -> Eje { if s == "C" { .Calle } else { .Carrera } }
+
+priv fn coincide_lectura(mia: Option<Direccion>, c: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let .Some(r) = c.get_field("r")? else { return mia.is_none() }
+    let via = eje(r.field("via")?.as_str()?)
+    match mia {
+        .Some(.Via { eje, v }) => r.get_field("v")?.is_some() && eje == via && igual(v, r.field("v")?.as_f64()?)
+        .Some(.Cruce(q)) => {
+            if r.get_field("c")?.is_none() { return false }
+            let m = r.field("m")?
+            let metros = match m.kind()? {
+                .Null => q.m.is_none()
+                _ => q.m == .Some(m.as_u64()?)
+            }
+            metros && q.via == via && igual(q.c, r.field("c")?.as_f64()?) && igual(q.k, r.field("k")?.as_f64()?) && q.sur == r.field("sur")?.as_bool()? && q.este == r.field("este")?.as_bool()?
+        }
+        .None => false
+    }
+}
+
+priv fn coincide_sitio(mia: Option<Ubicada>, c: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let .Some(u) = c.get_field("u")? else { return mia.is_none() }
+    let .Some(m) = mia else { return false }
+    let exacta = u.field("p")?.as_str()? == "cruce exacto"
+    exacta == m.exacta && igual(m.p.x, u.field("x")?.as_f64()?) && igual(m.p.z, u.field("z")?.as_f64()?) && igual(m.d, u.field("d")?.as_f64()?)
+}
+
+test "lee y ubica igual que el original" {
+    provide { std.sys.Host } {
+        let d = datos()?
+        let json = std.sys.Fs.read("$ORO/casos.json")?
+        let it = std.json.Cursor.new(json)
+        let total: u64 = 0
+        let lecturas: u64 = 0
+        let sitios: u64 = 0
+        while it.next_elem()? is .Some(c) {
+            let t = c.field("t")?.as_str()?
+            let mia = lee(t)
+            total += 1
+            if coincide_lectura(mia, c)? { lecturas += 1 } else { let _ = dbg(t.clone()) }
+            if coincide_sitio(d.busca(t), c)? { sitios += 1 } else { let _ = dbg(t.clone()) }
+        }
+        let _ = dbg((total, lecturas, sitios))
+        assert total == 6000
+        assert lecturas == total
+        assert sitios == total
+    }
+}
+
+test "ubica igual con índices de pocas filas" {
+    provide { std.sys.Host } {
+        let json = std.sys.Fs.read("$ORO/juguete.json")?
+        let casos = std.json.Cursor.new(json)
+        let total: u64 = 0
+        let buenos: u64 = 0
+        while casos.next_elem()? is .Some(caso) {
+            let filas: Vec<f64> = []
+            let it = caso.field("d")?
+            while it.next_elem()? is .Some(v) { filas.push(v.as_f64()? / 1000.0) }
+            let d = Direcciones.crea(move filas)
+            let preguntas = caso.field("q")?
+            while preguntas.next_elem()? is .Some(c) {
+                let s = c.field("s")?
+                let m = s.field("m")?
+                let metros: Option<u64> = match m.kind()? {
+                    .Null => Option.None
+                    _ => Option.Some(m.as_u64()?)
+                }
+                let q = Sitio { via: eje(s.field("via")?.as_str()?), c: s.field("C")?.as_f64()?, k: s.field("K")?.as_f64()?, m: metros, sur: s.field("sur")?.as_bool()?, este: s.field("este")?.as_bool()? }
+                total += 1
+                if coincide_sitio(d.ubica(q), c)? { buenos += 1 }
+            }
+        }
+        assert total == 1000
+        assert buenos == total
+    }
+}
+
+priv fn revuelto(semilla: u64) -> str {
+    let piezas = ["calle ", "cra ", "#", " ", "-", "bis", "sur", "S", "E", "1", "9", "999999999999999999999", "boyaca", "av ", "no.", "°", "º", "é", "\u{301}", "😀", "ß", "N", "con ", "x", "A", "\t", "\u{0}"]
+    let s: str = ""
+    let x = semilla.wrapping_mul(0x9E3779B97F4A7C15).wrapping_add(12345)
+    for _ in 0..(x >> 60) + 1 {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        s.push(piezas[(x >> 40) % piezas.len()])
+    }
+    s
+}
+
+test "ningún texto ni índice dañado tumba el programa" {
+    provide { std.sys.Host } {
+        let d = datos()?
+        for n in 0..20000u64 {
+            let t = revuelto(n)
+            let _ = d.busca(t)
+        }
+        for malo in ["", "[", "[1,2", "{}", "[\"a\"]", "[1,2,3]", "[1e308,-1e308,0,0,1,1,1,1]", "null"] {
+            let q = Sitio { via: .Calle, c: 1.0, k: 1.0, m: .Some(std.u64.MAX), sur: true, este: true }
+            let _ = (Direcciones.de_json(std.bytes.of_str(malo)) catch { red.Malo { .. } => Direcciones.crea([]) }).ubica(q)
+        }
+        let raro = Sitio { via: .Calle, c: 1.0e300, k: -1.0e300, m: .None, sur: false, este: false }
+        assert d.ubica(raro).is_none()
+    }
+}
+
+test "tiempos" {
+    provide { std.sys.Host } {
+        let t0 = std.perf.now_ns()
+        let d = datos()?
+        let t1 = std.perf.now_ns()
+        let json = std.sys.Fs.read("$ORO/casos.json")?
+        let it = std.json.Cursor.new(json)
+        let textos: Vec<str> = []
+        while it.next_elem()? is .Some(c) { textos.push(c.field("t")?.as_str()?) }
+        let t2 = std.perf.now_ns()
+        let n: u64 = 0
+        for _ in 0..5 {
+            for t in textos { n += if lee(t).is_some() { 1u64 } else { 0u64 } }
+        }
+        let t3 = std.perf.now_ns()
+        for _ in 0..5 {
+            for t in textos { n += if d.busca(t).is_some() { 1u64 } else { 0u64 } }
+        }
+        let t4 = std.perf.now_ns()
+        let _ = n.black_box()
+        std.sys.Stdio.eprintln("carga_ms ${(t1 - t0) / 1000000} lee_ns ${(t3 - t2) / 30000} busca_ns ${(t4 - t3) / 30000}")
+    }
+}

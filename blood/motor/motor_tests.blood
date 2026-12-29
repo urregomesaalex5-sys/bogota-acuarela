@@ -1,0 +1,5 @@
+namespace motor
+
+test "el error sale como JSON válido" {
+    assert error("falta \"p\"") == "{\"error\":\"falta \\\"p\\\"\"}"
+}

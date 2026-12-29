@@ -18,10 +18,9 @@ button,select,input{font:inherit;color:inherit}button{cursor:pointer}
 .ojo .marca:not(.p){color:#d9fff6;text-shadow:0 0 5px #021a1c,0 0 9px #021a1c}
 .ojo .marca.p{background:#c9fff2;color:#05262a}
 #panel{position:fixed;left:0;right:0;bottom:0;max-height:54%;overflow:auto;background:var(--papel);padding:0 16px max(14px,env(safe-area-inset-bottom));border-radius:16px 16px 0 0}
-#panel.cerrado{max-height:58px;overflow:hidden}
-#asa{display:flex;width:100%;align-items:center;justify-content:space-between;gap:12px;background:none;border:0;padding:12px 0 8px;text-align:start;min-height:48px}
+#panel.cerrado{overflow:hidden}@media(max-width:819px){#panel{max-height:none;height:54%;transition:height .3s cubic-bezier(.2,.8,.2,1);overscroll-behavior:contain;box-shadow:0 -6px 24px #28233f1f}#panel.arrastra{transition:none}}
+#asa{position:sticky;top:0;z-index:6;display:flex;width:100%;align-items:center;justify-content:space-between;gap:12px;background:var(--papel);border:0;padding:16px 0 8px;text-align:start;min-height:52px;touch-action:none}#asa i{position:absolute;left:50%;top:7px;width:38px;height:4px;margin-left:-19px;border-radius:2px;background:#cfc3cb}#asa svg{width:26px;height:26px;flex:none;fill:none;stroke:var(--suave);stroke-width:2;stroke-linecap:round;stroke-linejoin:round;transition:transform .25s}.cerrado #asa svg{transform:rotate(180deg)}
 h1{font:400 25px/1.05 Marcellus,Georgia,serif;margin:0}
-#asa span{font-size:14px;color:var(--suave);flex:none;text-decoration:underline}
 label{font-size:14px;font-weight:600}
 select{width:100%;min-height:44px;border:1px solid var(--linea);background:#fff;border-radius:8px;padding:0 10px;font-size:16px}
 .fila{display:grid;grid-template-columns:22px minmax(0,1fr);align-items:center}
@@ -31,7 +30,7 @@ select{width:100%;min-height:44px;border:1px solid var(--linea);background:#fff;
 #cambia{padding:0;font-size:20px}
 #hora{display:grid;grid-template-columns:104px minmax(0,1fr) auto;align-items:center;gap:10px;margin:10px 0 6px}
 #hora output{font:400 20px/1 Marcellus,Georgia,serif;font-variant-numeric:tabular-nums;white-space:nowrap}
-input[type=range]{width:100%;height:44px;accent-color:var(--rojo);margin:0}
+input[type=range]{width:100%;height:44px;accent-color:var(--tinta);margin:0}
 #res{display:grid;gap:8px;margin:6px 0 12px}
 .op{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 14px;text-align:start;background:#fff;border:1px solid var(--linea);border-radius:10px;padding:10px 12px}
 .op[aria-pressed=true]{border:2px solid var(--tinta);padding:9px 11px}
@@ -49,7 +48,7 @@ details p{font-size:14px;color:var(--suave);margin:0 0 10px;max-width:65ch}
 .ojo #tablero,.noche #tablero{color:#e9fff9;text-shadow:0 0 6px #0b1030}
 #escala{display:flex;gap:8px;align-items:center;flex-basis:100%;font-size:13px}#escala i{width:92px;height:7px;border-radius:4px;background:linear-gradient(90deg,#c2213f,#e7a13d 50%,#2f8f97)}
 @media(max-width:819px){#tablero::before{content:'';position:absolute;inset:-14px -16px -14px;background:linear-gradient(#fbf6f3d9,#fbf6f300);z-index:-1}.ojo #tablero::before,.noche #tablero::before{background:linear-gradient(#0b1030b0,#0b103000)}#escala{display:none}#tablero{gap:14px;font-size:13px;flex-wrap:nowrap}#tablero b{font-size:20px;white-space:nowrap}}
-@media(min-width:820px){#panel.cerrado{max-height:calc(100% - 40px);overflow:auto}#panel{left:20px;right:auto;top:20px;bottom:auto;width:366px;max-height:calc(100% - 40px);border-radius:14px}#tablero{left:410px}h1{font-size:32px}#asa span{display:none}}
+@media(min-width:820px){#panel.cerrado{max-height:calc(100% - 40px);overflow:auto}#panel{left:20px;right:auto;top:20px;bottom:auto;width:366px;max-height:calc(100% - 40px);border-radius:14px}#tablero{left:410px}h1{font-size:32px}#asa i,#asa svg{display:none}#asa{cursor:default}}
 #modos{display:grid;grid-template-columns:auto auto auto auto;gap:4px;background:#efe7ea;border-radius:10px;padding:4px;margin-bottom:10px}#modos button{border:0;background:none;min-height:40px;border-radius:7px;font-weight:600}#modos [aria-selected=true]{background:#fff}
 .ab{display:grid;grid-template-columns:minmax(0,1fr) 44px;gap:8px}.ab>div{display:grid;gap:8px}[hidden]{display:none!important}
 input:not([type]){width:100%;min-height:44px;border:1px solid var(--linea);background:#fff;border-radius:8px;padding:0 12px;font-size:16px}
@@ -73,12 +72,23 @@ section .fila{position:relative}#mapa .fila{grid-template-columns:48px minmax(0,
 #emer{position:fixed;inset:0;background:#8f0f25;color:#fff;z-index:9;overflow:auto;padding:max(22px,env(safe-area-inset-top)) 20px max(22px,env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:14px}#emer h2{font:400 34px/1 Marcellus,Georgia,serif;margin:0}#emer p{margin:0 0 8px}#emer p:empty{display:none}#emer a{display:block;background:#fff;color:#8f0f25;text-align:center;font-size:24px;font-weight:700;border-radius:14px;padding:18px;text-decoration:none}#emer strong{display:block;font-size:22px;line-height:1.25}#emer small{font-size:15px}#emer .b{min-height:52px;background:none;color:#fff;border-color:#ffffff90}#emer #sosX{background:var(--tinta);border-color:var(--tinta);margin-top:auto}#emer #sosS[aria-pressed=true]{background:#fff;color:#8f0f25}
 #cercaR{display:grid;gap:8px;margin:8px 0}#cercaR:empty{display:none}.pr{grid-template-columns:62px minmax(0,1fr)}.pr strong{font-size:28px}.pr>span b{font-size:16px}.nv{display:grid;gap:2px;border-top:1px solid var(--linea);padding:9px 0}.nv>b{color:var(--c);font-size:14px}.nv span{font-weight:600;font-size:15px;line-height:1.3}.nv small{font-size:14px;color:var(--suave)}.nv button{background:none;border:0;color:var(--agua);font-weight:600;padding:8px 6px;text-decoration:underline}#fF{font-size:14px}#fF:empty{display:none}
 .viajando #yoT,.viajando #ahoraF,.viajando #aviso2{display:none}@media(min-width:820px){#yoT,#aviso2{left:410px;right:auto}#alerta{left:410px;right:auto;width:380px}#emer{inset:auto;left:410px;top:20px;width:400px;border-radius:16px}}
-#irya{width:100%;min-height:54px;background:#b8142f;color:#fff;border-color:#b8142f;font-size:18px;margin-bottom:10px}.app #soy{background:#fff;color:var(--tinta);border-color:var(--linea)}#irya.va{background:var(--tinta);border-color:var(--tinta)}#nueva{position:fixed;left:12px;right:12px;top:calc(14px + var(--arriba,0px));background:var(--tinta);color:#fff;border-radius:14px;padding:14px;z-index:5;display:grid;gap:6px}#nueva strong{font:400 22px/1.1 Marcellus,Georgia,serif}#nueva span{font-size:15px;max-height:120px;overflow:auto;white-space:pre-line}#nueva div{display:flex;gap:8px;margin-top:4px}#nueva .b{color:var(--tinta);flex:1}#nueva #nuX{background:none;color:#fff;border-color:#ffffff70}#apK,#ojGi{width:100%;min-height:44px;border:1px solid var(--linea);border-radius:8px;padding:0 12px;background:#fff}html{-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none;overscroll-behavior:none}input{user-select:text;-webkit-user-select:text}
+#irya{width:100%;min-height:54px;background:var(--tinta);color:#fff;border-color:var(--tinta);border-radius:12px;font-size:18px;margin-bottom:10px}.app #soy{background:#fff;color:var(--tinta);border-color:var(--linea)}#irya.va{background:#fff;color:var(--tinta)}#nueva{position:fixed;left:12px;right:12px;top:calc(14px + var(--arriba,0px));background:var(--tinta);color:#fff;border-radius:14px;padding:14px;z-index:5;display:grid;gap:6px}#nueva strong{font:400 22px/1.1 Marcellus,Georgia,serif}#nueva span{font-size:15px;max-height:120px;overflow:auto;white-space:pre-line}#nueva div{display:flex;gap:8px;margin-top:4px}#nueva .b{color:var(--tinta);flex:1}#nueva #nuX{background:none;color:#fff;border-color:#ffffff70}#apK,#ojGi{width:100%;min-height:44px;border:1px solid var(--linea);border-radius:8px;padding:0 12px;background:#fff}html{-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none;overscroll-behavior:none}input{user-select:text;-webkit-user-select:text}
 .otm{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:8px}.ot{display:block;border-top:4px solid var(--c)}.ot[aria-pressed=true]{border-top-width:4px}.ot strong{display:block;font-size:28px;margin:4px 0}.ot>b{font-size:15px}.ot em{font-size:13px}#otros:empty{display:none}#ojGp p{margin:0 0 4px}
+#plm{position:fixed;left:10px;right:70px;top:74px;background:var(--papel);border-radius:14px;padding:14px;z-index:4;box-shadow:0 8px 24px #28233f2e}#plm strong{display:block;font:400 20px/1.2 Marcellus,Georgia,serif}#plm p{font-size:15px;color:var(--suave);margin:4px 0 10px}#plm .b:disabled{opacity:.45}.viajando #plm,.modoOjo #plm{display:none}@media(min-width:820px){#plm{left:410px;right:auto;top:96px;width:360px}}
 #ojLl{width:100%;min-height:52px;margin-bottom:8px;background:var(--tinta);color:#fff;border-color:var(--tinta)}
 #ojR{font:400 25px/1.12 Marcellus,Georgia,serif;margin:4px 0 6px}#ojB,#ojC{margin-bottom:8px}#ojB .b{flex:1 1 auto}#ojC .b{flex:1 1 auto;padding:0 10px;min-height:42px;font-size:14px}#ojL{display:grid;gap:8px}.tq{grid-template-columns:62px minmax(0,1fr)}.tq strong{font-size:32px;color:color-mix(in srgb,var(--c) 78%,var(--tinta))}.tq strong small{display:block;color:var(--suave)}.tq>span b{font-size:16px;line-height:1.25;display:block}.marca.tr{background:#021a1ce0;color:#fff!important;padding:2px 8px;border-radius:5px;font-weight:700;text-shadow:none!important}
 .modoOjo #hora,.modoOjo #hora+.acc{display:none}.simu #tablero::after{content:'Simulación';flex-basis:100%;color:#ffd23f;font-weight:700}
+@media(min-width:820px){#tablero{top:20px;right:auto;background:#fbf6f3e6;border-radius:14px;padding:12px 16px;text-shadow:none}.noche #tablero,.ojo #tablero{background:#0b1030b8;text-shadow:none}}
+/* inicio */
+#ini{display:none;gap:2px;margin:10px 0 4px}.vacio #ini{display:grid}#ini button{display:grid;grid-template-columns:40px minmax(0,1fr);gap:12px;align-items:center;text-align:start;background:none;border:0;padding:7px 0;min-height:54px;border-bottom:1px solid var(--linea)}#ini svg{width:40px;height:40px;padding:9px;border-radius:50%;background:#efe7ea;fill:none;stroke:var(--tinta);stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}#ini b{display:block;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#ini small{display:block;font-size:14px;color:var(--suave);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.vacio #res,.vacio #pie,.vacio #otros,.vacio #real,.vacio #realT,.vacio .fila2,.vacio #cualR,.vacio>.acc{display:none}
+#pie{position:sticky;bottom:calc(-1*max(14px,env(safe-area-inset-bottom)));z-index:3;margin:0 -16px;padding:6px 16px max(12px,env(safe-area-inset-bottom));background:linear-gradient(#fbf6f300,var(--papel) 14px)}#pie #irya{margin:0}#pie:has(#irya[hidden]){display:none}
+.op em>span{display:block}.sello{display:inline-block;background:#dff0ec;color:#1b5b52!important;font-weight:600;font-size:13px;border-radius:5px;padding:1px 7px;margin:2px 0 3px}
+#capas{display:block!important}#capas h3{font-size:14px;font-weight:600;color:var(--suave);margin:12px 0 6px}#capas h3:first-child{margin-top:0}#capas div{display:flex;flex-wrap:wrap;gap:6px}
+@media(max-width:819px){#ficha{right:70px}#fL{max-height:34vh}.noche .marca:not(.p):not(.bus):not(.lle){color:#efeaff;text-shadow:0 0 4px #14152f,0 0 8px #14152f}}
+#carga{position:fixed;inset:0;z-index:20;display:grid;place-items:center;text-align:center;padding:24px;background:radial-gradient(120% 60% at 20% 12%,#a9d4d8 0,#a9d4d800 60%),radial-gradient(110% 55% at 88% 26%,#f3b79f 0,#f3b79f00 62%),radial-gradient(130% 50% at 50% 104%,#8fb59a 0,#8fb59a00 66%),#fbf1e6;transition:opacity .8s}#carga.lista{opacity:0;pointer-events:none}#carga h1{font-size:46px;line-height:1}#carga p{margin:14px auto 18px;max-width:30ch;font-size:16px}#carga i{display:block;width:180px;height:5px;margin:auto;border-radius:3px;background:#28233f22;overflow:hidden}#carga b{display:block;height:100%;background:var(--tinta);transform:scaleX(.04);transform-origin:0 50%;transition:transform .4s}
 </style></head><body>
+<div id="carga"><div><h1>Bogotá<br>en acuarela</h1><p id="carT" role="status">Cargando Bogotá…</p><i><b id="carB"></b></i></div></div>
 <div id="mundo" role="img" aria-label="Bogotá en 3D con buses moviéndose por sus recorridos reales"></div>
 <div id="marcas" aria-hidden="true"></div>
 <div id="tablero"><span><b id="tb">–</b>buses rodando</span><span><b id="tl">–</b><i id="tll">de la red va lenta</i></span><span><b id="tp">–</b><i id="tpt">velocidad media</i></span>
@@ -89,14 +99,14 @@ section .fila{position:relative}#mapa .fila{grid-template-columns:48px minmax(0,
 <div id="emer" role="alertdialog" aria-label="Emergencia" hidden><h2>Emergencia</h2><p id="sosV"></p><a id="sos123" href="tel:123">Llamar al 123</a><div><small>Diles que estás en</small><strong id="sosD"></strong><span id="sosC"></span></div><div id="sosL"></div><button class="b" id="sosS" aria-pressed="false">Alarma con sonido</button><button class="b" id="sosX">Estoy bien, parar</button></div>
 <div id="nueva" role="status" hidden><strong id="nuT"></strong><span id="nuD"></span><div><button class="b" id="nuB">Actualizar</button><button class="b" id="nuX">Después</button></div></div>
 <main id="panel">
-<button id="asa" aria-expanded="true"><h1>Bogotá en acuarela</h1><span>Ver el mapa</span></button>
+<button id="asa" aria-expanded="true" aria-controls="panel"><i></i><h1>Bogotá en acuarela</h1><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
 <div id="modos" role="tablist"><button role="tab" data-m="viaje" aria-selected="true">Viajar</button><button role="tab" data-m="junta" aria-selected="false">Reunirnos</button><button role="tab" data-m="mapa" aria-selected="false">Explorar</button><button role="tab" data-m="ojo" aria-selected="false">Ojo</button></div>
 <section id="viaje"><div class="ab"><div>
 <div class="fila"><label for="A">A</label><input id="A" autocomplete="off" placeholder="Estación, paradero, parque…" aria-label="Desde"></div>
 <div class="fila"><label for="B">B</label><input id="B" autocomplete="off" placeholder="¿A dónde vas?" aria-label="Hasta"></div></div>
 <button class="b" id="cambia" aria-label="Intercambiar origen y destino">⇅</button></div>
-<p id="aviso" role="status">Cargando Bogotá…</p>
-<div id="res"></div><button class="b" id="irya" hidden>Empezar viaje</button><div id="otros"></div><button class="b" id="real" style="width:100%">Corregir con buses reales</button><p class="nota" id="realT" role="status" style="margin-top:6px"></p><div class="fila2"><label for="cual">¿Prefieres otra ruta?</label><input id="cual" autocomplete="off" placeholder="L81" enterkeyhint="search"></div><p class="nota" id="cualR" role="status"></p>
+<div id="ini"></div><p id="aviso" role="status">Cargando Bogotá…</p>
+<div id="res"></div><div id="pie"><button class="b" id="irya" hidden>Empezar viaje</button></div><div id="otros"></div><button class="b" id="real" style="width:100%">Corregir con buses reales</button><p class="nota" id="realT" role="status" style="margin-top:6px"></p><div class="fila2"><label for="cual">¿Prefieres otra ruta?</label><input id="cual" autocomplete="off" placeholder="L81" enterkeyhint="search"></div><p class="nota" id="cualR" role="status"></p>
 <div class="acc"><button class="b" id="soy">Ver el viaje simulado</button><button class="b" id="sigue" aria-pressed="false">Sobrevolar la ruta</button><button class="b" id="pon" aria-pressed="false">Poner trancón</button><button class="b" id="quita">Quitar trancones</button></div></section>
 <section id="junta" hidden><p class="nota">Agrega de dónde sale cada persona y busco el punto más justo para todos.</p>
 <div class="fila"><label for="G">+</label><input id="G" autocomplete="off" placeholder="Agregar un punto de salida" aria-label="Agregar persona"></div>
@@ -125,17 +135,22 @@ section .fila{position:relative}#mapa .fila{grid-template-columns:48px minmax(0,
 <script src="three.min.js"></script>
 <script src="OrbitControls.js"></script>
 <script src="nucleo.js"></script>
+<script src="guardados.js"></script>
+<script src="hoja.js"></script>
 <script src="vias.js"></script>
 <script src="semaforos.js"></script>
 <script src="calle.js"></script>
+<script src="sombras.js"></script>
 <script src="calles.js"></script>
 <script src="iconos.js"></script>
 <script src="lugares3d.js"></script>
 <script src="direcciones.js"></script>
 <script src="ahora.js"></script>
 <script src="cerca.js"></script>
+<script src="palomas.js"></script>
 <script src="tomtom.js"></script>
 <script src="ojo.js"></script>
+<script src="sangre.js"></script>
 <script src="ojo-ui.js"></script>
 <script src="app.js"></script>
 <script src="mundo.js"></script>

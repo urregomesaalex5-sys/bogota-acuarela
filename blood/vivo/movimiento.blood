@@ -1,0 +1,227 @@
+namespace vivo
+
+// Lo que mueve los buses en pantalla (port de nucleo.js). El JavaScript guarda coordenadas y tiempos en
+// Float32Array; aquí se redondea igual para que las posiciones salgan idénticas.
+
+@inline
+priv fn f32x(x: f64) -> f64 { x.to_f32().to_f64() }
+
+/// Geometría por punto que necesita cada cuadro, compacta: coordenadas y distancia acumulada (km), ancho,
+/// altura y marcas de la calzada. `red.Red` no trae los tres últimos.
+pub struct Trazado {
+    pub x: Vec<f32>
+    pub z: Vec<f32>
+    pub ec: Vec<f32>
+    pub el: Vec<f32>
+    pub h: Vec<f32>
+    pub y: Vec<f32>
+    pub marca: Vec<u8>
+}
+
+@derive(Copy)
+priv struct Trozo {
+    at: u64
+    ancho: u64
+    n: u64
+}
+
+priv fn trozo(meta: [u8], nombre: str) -> Trozo fails { Falla, std.json.Bad } {
+    let at: u64 = 0
+    let arr = std.json.Cursor.new(meta).field("arr")?
+    while arr.next_elem()? is .Some(q) {
+        let ancho = q.index(1)?.as_u64()?
+        let n = q.index(2)?.as_u64()?
+        if ancho == 0 || ancho > 4 || n > 1 << 28 { fail Falla { que: "red.json está dañado" } }
+        if q.index(0)?.as_str()? == nombre { return Trozo { at, ancho, n } }
+        at += (ancho * n + 3) / 4 * 4
+        if at > 1 << 30 { fail Falla { que: "red.json está dañado" } }
+    }
+    fail Falla { que: "falta $nombre" }
+}
+
+priv fn bytes_de(meta: [u8], raw: [u8], nombre: str, puntos: u64) -> Vec<u8> fails { Falla, std.json.Bad } {
+    let t = trozo(meta, nombre)?
+    if t.ancho != 1 || t.n != puntos || t.at + t.n > raw.len() { fail Falla { que: "archivo cortado" } }
+    raw[t.at..t.at + t.n].to_vec()
+}
+
+priv fn armar(c: red.Red, meta: [u8], bin: [u8]) -> Trazado fails { Falla, std.json.Bad } {
+    let raw = if bin.len() > 2 && bin[0] == 0x1f && bin[1] == 0x8b {
+        std.compress.gzip.decompress(bin, 1 << 28) catch { _ => fail Falla { que: "red.bin está dañado" } }
+    } else {
+        bin.to_vec()
+    }
+    let n = c.ex.len()
+    let eh = bytes_de(meta, raw, "eh", n)?
+    let ey = bytes_de(meta, raw, "ey", n)?
+    let t = Trazado { x: Vec.with_capacity(n), z: Vec.with_capacity(n), ec: Vec.with_capacity(n), el: Vec.with_capacity(c.el.len()), h: Vec.with_capacity(n), y: Vec.with_capacity(n), marca: Vec.with_capacity(n) }
+    for k in 0..n {
+        t.x.push(c.ex[k].to_f32())
+        t.z.push(c.ez[k].to_f32())
+        t.h.push(((eh[k] & 63).to_f64() / 4000.0).to_f32())
+        t.marca.push(eh[k] >> 6)
+        t.y.push((ey[k].to_f64() / 16000.0).to_f32())
+    }
+    for e in 0..c.el.len() {
+        let largo = 0.0
+        for k in c.e0[e]..c.e0[e + 1] {
+            if k > c.e0[e] { largo += std.f64.hypot(t.x[k].to_f64() - t.x[k - 1].to_f64(), t.z[k].to_f64() - t.z[k - 1].to_f64()) }
+            t.ec.push(largo.to_f32())
+        }
+        t.el.push(std.f64.max(largo, 0.0001).to_f32())
+    }
+    t
+}
+
+/// Arma la geometría con los mismos `red.json` y `red.bin` que `c`.
+pub fn Trazado.lee(c: red.Red, meta: [u8], bin: [u8]) -> Trazado fails { Falla } {
+    armar(c, meta, bin) catch {
+        std.json.Bad { .. } => fail Falla { que: "red.json está dañado" }
+        Falla { que } => fail Falla { que }
+    }
+}
+
+/// Cuánto se alarga el patrón a esa hora según su propio horario. `.None` si ese día no tiene viajes.
+pub fn pulso(c: red.Red, p: u64, seg: f64) -> Option<f64> {
+    let n = c.pats[p].v[c.dia].s.len()
+    if n == 0 { return .None }
+    .Some(c.pats[p].v[c.dia].k[std.num.min(n - 1, c.pats[p].v[c.dia].desde(seg))])
+}
+
+/// Llama `f(patrón, u, k, viaje)` por cada viaje en curso: `u` en segundos del patrón.
+pub fn activos(c: red.Red, seg: f64, f: (u64, f64, f64, u64) -> ()) {
+    for p in 0..c.pats.len() {
+        let fin = f32x(c.pats[p].a[c.pats[p].a.len() - 1])
+        for i in 0..c.pats[p].v[c.dia].s.len() {
+            let s = c.pats[p].v[c.dia].s[i]
+            if s > seg { break }
+            let k = c.pats[p].v[c.dia].k[i]
+            let u = (seg - s) / k
+            if u < fin { f(p, u, k, i) }
+        }
+    }
+}
+
+/// Un viaje en la calle: patrón, número de viaje, hora de salida y ritmo.
+@derive(Copy)
+pub struct Rodando {
+    pub p: u64
+    pub i: u64
+    pub salida: f64
+    pub k: f64
+}
+
+/// `activos` de una vez sobre un arreglo que se reutiliza.
+pub fn flota(c: red.Red, seg: f64, mut o: Vec<Rodando>) {
+    o.clear()
+    activos(c, seg) { p, _u, k, i => o.push(Rodando { p, i, salida: c.pats[p].v[c.dia].s[i], k }) }
+}
+
+/// Tramo y avance dentro del recorrido.
+@derive(Copy)
+pub struct Donde {
+    pub j: u64
+    pub e: u64
+    pub f: f64
+}
+
+/// `u` en segundos del patrón. `f` no tiene tope inferior (como en el original).
+pub fn donde(c: red.Red, p: u64, u: f64) -> Donde {
+    let a: u64 = 0
+    let b = c.pats[p].a.len() - 1
+    while b - a > 1 {
+        let m = (a + b) / 2
+        if f32x(c.pats[p].a[m]) <= u { a = m } else { b = m }
+    }
+    let ua = f32x(c.pats[p].a[a])
+    let q = (u - ua) / std.f64.max(1.0, f32x(c.pats[p].a[a + 1]) - ua)
+    Donde { j: a, e: c.pats[p].e[a], f: if q > 1.0 { 1.0 } else { q } }
+}
+
+/// Sitio y rumbo sobre una arista, con ancho `h`, altura `y` y las marcas `t` y `o` de la calzada.
+@derive(Copy)
+pub struct Punto {
+    pub x: f64
+    pub z: f64
+    pub dx: f64
+    pub dz: f64
+    pub h: f64
+    pub t: u8
+    pub o: u8
+    pub y: f64
+}
+
+/// `f` es la fracción de la longitud de la arista `e`; fuera de 0..1 extrapola.
+pub fn punto(c: red.Red, t: Trazado, e: u64, f: f64) -> Punto {
+    let a = c.e0[e]
+    let b = c.e0[e + 1] - 1
+    let l = f * t.ec[b].to_f64()
+    while b - a > 1 {
+        let m = (a + b) / 2
+        if t.ec[m].to_f64() <= l { a = m } else { b = m }
+    }
+    let d = t.ec[b].to_f64() - t.ec[a].to_f64()
+    let q = if d > 0.0 { (l - t.ec[a].to_f64()) / d } else { 0.0 }
+    let xa = t.x[a].to_f64()
+    let za = t.z[a].to_f64()
+    let dx = t.x[b].to_f64() - xa
+    let dz = t.z[b].to_f64() - za
+    let ha = t.h[a].to_f64()
+    let ya = t.y[a].to_f64()
+    Punto { x: xa + dx * q, z: za + dz * q, dx, dz, h: ha + (t.h[b].to_f64() - ha) * q, t: t.marca[a] >> 1, o: t.marca[a] & 1, y: ya + (t.y[b].to_f64() - ya) * q }
+}
+
+/// Un cuadro de la flota en arreglos paralelos. Donde `ok` es 0 (no ha salido o ya llegó) los demás quedan en 0.
+pub struct Cuadro {
+    pub ok: Vec<u8>
+    pub j: Vec<u64>
+    pub e: Vec<u64>
+    pub f: Vec<f64>
+    pub x: Vec<f64>
+    pub z: Vec<f64>
+    pub dx: Vec<f64>
+    pub dz: Vec<f64>
+    pub h: Vec<f32>
+    pub y: Vec<f32>
+    pub marca: Vec<u8>
+}
+
+pub fn Cuadro.new() -> Cuadro { Cuadro { ok: [], j: [], e: [], f: [], x: [], z: [], dx: [], dz: [], h: [], y: [], marca: [] } }
+
+priv fn Cuadro.pon(mut q: Cuadro, ok: u8, d: Donde, p: Punto) {
+    q.ok.push(ok)
+    q.j.push(d.j)
+    q.e.push(d.e)
+    q.f.push(d.f)
+    q.x.push(p.x)
+    q.z.push(p.z)
+    q.dx.push(p.dx)
+    q.dz.push(p.dz)
+    q.h.push(p.h.to_f32())
+    q.y.push(p.y.to_f32())
+    q.marca.push((p.t << 1) | p.o)
+}
+
+/// Sitúa toda la flota a la hora `ahora`. Al reutilizar `q` no asigna memoria.
+pub fn mover(c: red.Red, t: Trazado, ahora: f64, flota: [Rodando], mut q: Cuadro) {
+    q.ok.clear()
+    q.j.clear()
+    q.e.clear()
+    q.f.clear()
+    q.x.clear()
+    q.z.clear()
+    q.dx.clear()
+    q.dz.clear()
+    q.h.clear()
+    q.y.clear()
+    q.marca.clear()
+    for b in flota {
+        let u = (ahora - b.salida) / b.k
+        if u < 0.0 || u >= f32x(c.pats[b.p].a[c.pats[b.p].a.len() - 1]) {
+            q.pon(0, Donde { j: 0, e: 0, f: 0.0 }, Punto { x: 0.0, z: 0.0, dx: 0.0, dz: 0.0, h: 0.0, t: 0, o: 0, y: 0.0 })
+        } else {
+            let d = donde(c, b.p, u)
+            q.pon(1, d, punto(c, t, d.e, d.f))
+        }
+    }
+}

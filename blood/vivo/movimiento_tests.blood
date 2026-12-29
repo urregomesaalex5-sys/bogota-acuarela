@@ -1,0 +1,363 @@
+namespace vivo
+
+// Respuestas de nucleo.js sacadas con /home/claude/blood/oro/vivo/gen2.js.
+@derive(std.Json, Copy)
+priv struct Atasco {
+    x: f64
+    z: f64
+    f: f64
+    dx: f64
+    dz: f64
+}
+
+@derive(std.Json, Copy)
+priv struct CasoPulso {
+    dia: u64
+    tr: u64
+    p: u64
+    seg: f64
+    r: Option<f64>
+}
+
+@derive(std.Json, Copy)
+priv struct Andando {
+    p: u64
+    i: u64
+    u: f64
+    k: f64
+}
+
+@derive(std.Json)
+priv struct CasoActivos {
+    dia: u64
+    tr: u64
+    seg: f64
+    n: u64
+    u: f64
+    k: f64
+    orden: u64
+    paso: u64
+    muestra: Vec<Andando>
+}
+
+// v = [f, x, z, dx, dz, h, y]
+@derive(std.Json)
+priv struct CasoSitio {
+    dia: u64
+    tr: u64
+    p: u64
+    u: f64
+    a: Vec<f64>
+    j: u64
+    e: u64
+    v: Vec<f64>
+    t: u8
+    o: u8
+}
+
+@derive(std.Json)
+priv struct CasoArista {
+    e: u64
+    f: f64
+    v: Vec<f64>
+    t: u8
+    o: u8
+}
+
+@derive(std.Json, Copy)
+priv struct Montado {
+    p: u64
+    j: u64
+    g: f64
+    d: f64
+}
+
+@derive(std.Json)
+priv struct CasoCarril {
+    dia: u64
+    x: Option<f64>
+    z: f64
+    cod: str
+    nom: str
+    sig: str
+    antes: i64
+    r: Option<Montado>
+}
+
+@derive(std.Json, Copy)
+priv struct ParteJs {
+    bus: bool
+    seg: f64
+    p: u64
+    i: u64
+    de: u64
+    a: u64
+}
+
+@derive(std.Json)
+priv struct OpcionJs {
+    id: u64
+    buses: u64
+    p10: f64
+    p50: f64
+    p90: f64
+    pena: f64
+    partes: Vec<ParteJs>
+}
+
+@derive(std.Json, Copy)
+priv struct RitmoJs {
+    min: Option<f64>
+    antes: f64
+    buses: u64
+    n: u64
+}
+
+// v = [p10, p50, p90, pena, vivo]; marcas = [rapida, segura, directa, comoda]
+@derive(std.Json)
+priv struct SaleJs {
+    id: u64
+    v: Vec<Option<f64>>
+    medidas: u64
+    marcas: Vec<bool>
+    real: Vec<Option<RitmoJs>>
+}
+
+@derive(std.Json)
+priv struct ParJs {
+    codigo: str
+    antes: str
+    despues: str
+}
+
+@derive(std.Json)
+priv struct Vuelta {
+    fotos: Vec<ParJs>
+    sale: Vec<SaleJs>
+}
+
+@derive(std.Json)
+priv struct Viaje {
+    seg: f64
+    entrada: Vec<OpcionJs>
+    vueltas: Vec<Vuelta>
+}
+
+@derive(std.Json)
+priv struct Oro {
+    atascos: Vec<Vec<Atasco>>
+    pulso: Vec<CasoPulso>
+    activos: Vec<CasoActivos>
+    sitio: Vec<CasoSitio>
+    arista: Vec<CasoArista>
+    carril: Vec<CasoCarril>
+    vivos: Vec<Viaje>
+}
+
+priv fn la_geometria(c: red.Red) -> Trazado needs { std.sys.Fs } fails { std.sys.IoError, Falla } {
+    Trazado.lee(c, archivo("${W}red.json")?, archivo("${W}red.bin")?)?
+}
+
+priv fn el_oro() -> Oro needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.json.decode<Oro>(std.sys.Fs.read_text("${ORO}nucleo.json")?)?
+}
+
+// `trancar` recorre toda la ciudad: solo se repite cuando cambia el juego de trancones.
+priv fn poner(mut c: red.Red, o: Oro, dia: u64, tr: u64, mut puesto: u64) {
+    c.dia = dia
+    if tr == puesto { return }
+    let t: Vec<red.Trancon> = []
+    for a in o.atascos[tr] { t.push(red.Trancon { x: a.x, z: a.z, f: a.f, dx: a.dx, dz: a.dz }) }
+    c.trancar(t)
+    puesto = tr
+}
+
+// Sin trancones todo sale de los mismos Float32 (1e-6); con ellos JavaScript acumula en 32 bits (1e-4).
+priv fn parecido(a: f64, b: f64, tol: f64) -> bool {
+    a == b || std.f64.abs(a - b) <= tol * std.f64.max(1.0, std.f64.max(std.f64.abs(a), std.f64.abs(b)))
+}
+
+priv fn igual(a: f64, b: Option<f64>, tol: f64) -> bool {
+    if b is .Some(x) { cerca(a, x) || parecido(a, x, tol) } else { std.f64.is_nan(a) }
+}
+
+priv fn mismo_punto(p: Punto, v: [f64], t: u8, o: u8, tol: f64) -> bool {
+    // v[0..4] = x, z, dx, dz; h, y. El rumbo es una resta de coordenadas vecinas: se compara en km.
+    parecido(p.x, v[0], tol) && parecido(p.z, v[1], tol) && parecido(p.dx, v[2], tol) && parecido(p.dz, v[3], tol) && parecido(p.h, v[4], tol) && parecido(p.y, v[5], tol) && p.t == t && p.o == o
+}
+
+test "pulso, activos, donde, punto y encarrila igual que nucleo.js" {
+    provide { std.sys.Host } {
+        let c = la_red()?
+        let tz = la_geometria(c)?
+        let o = el_oro()?
+        let malos: u64 = 0
+        let puesto: u64 = 0
+        for q in o.pulso {
+            poner(mut c, o, q.dia, q.tr, mut puesto)
+            let r = pulso(c, q.p, q.seg)
+            if r != q.r { malos += 1 }
+        }
+        for q in o.activos {
+            poner(mut c, o, q.dia, q.tr, mut puesto)
+            let tol = if q.tr == 0 { 0.000000001 } else { 0.0001 }
+            let v: Vec<Rodando> = []
+            flota(c, q.seg, mut v)
+            let su: f64 = 0.0
+            let sk: f64 = 0.0
+            let orden: u64 = 0
+            for h in 0..v.len() {
+                let u = (q.seg - v[h].salida) / v[h].k
+                su += u
+                sk += v[h].k
+                orden = (orden + (h % 97 + 1) * (v[h].p * 131 + v[h].i)) % 1000000007
+                if h % q.paso == 0 && h / q.paso < q.muestra.len() {
+                    let w = h / q.paso
+                    if v[h].p != q.muestra[w].p || v[h].i != q.muestra[w].i || !parecido(u, q.muestra[w].u, tol) || v[h].k != q.muestra[w].k { malos += 1 }
+                }
+            }
+            if v.len() != q.n || orden != q.orden || !parecido(su, q.u, tol) || !parecido(sk, q.k, tol) { malos += 1 }
+        }
+        for q in o.sitio {
+            poner(mut c, o, q.dia, q.tr, mut puesto)
+            let tol = if q.tr == 0 { 0.000001 } else { 0.0001 }
+            // Con trancones `red.trancar` (f64) deja `a` a 1e-7 del de JavaScript (Float32), y justo en una parada
+            // eso cambia de tramo. Para comparar `donde` con la misma entrada se le pone el `a` del original.
+            for j in 0..q.a.len() { c.pats[q.p].a[j] = q.a[j] }
+            let d = donde(c, q.p, q.u)
+            if d.j != q.j || d.e != q.e || !parecido(d.f, q.v[0], tol) || !mismo_punto(punto(c, tz, d.e, d.f), q.v.view_of()[1..7], q.t, q.o, tol) {
+                malos += 1
+            }
+        }
+        for q in o.arista {
+            if !mismo_punto(punto(c, tz, q.e, q.f), q.v, q.t, q.o, 0.000001) { malos += 1 }
+        }
+        poner(mut c, o, 0, 0, mut puesto)
+        let n = Indice.new(c)
+        for q in o.carril {
+            c.dia = q.dia
+            let v = Visto { x: q.x ?? std.f64.NAN, z: q.z, cod: q.cod.clone(), nom: q.nom.clone(), sig: q.sig.clone() }
+            let antes: Option<u64> = if q.antes < 0 { .None } else { .Some(q.antes.to_u64()) }
+            let r = encarrila(c, tz, n, v, antes)
+            match (r, q.r) {
+                (.Some(m), .Some(j)) => if m.p != j.p || m.j != j.j || !parecido(m.g, j.g, 0.000001) || !parecido(m.d, j.d, 0.000001) { malos += 1 }
+                (.None, .None) => {}
+                _ => malos += 1
+            }
+        }
+        let resumen = "pulso ${o.pulso.len()}, activos ${o.activos.len()}, sitio ${o.sitio.len()}, arista ${o.arista.len()}, carril ${o.carril.len()}, distintos $malos"
+        let _ = dbg(resumen)
+        assert malos == 0
+    }
+}
+
+test "ritmoReal y conVivo igual que nucleo.js" {
+    provide { std.sys.Host } {
+        let c = la_red()?
+        let tz = la_geometria(c)?
+        let o = el_oro()?
+        let malos: u64 = 0
+        let comparados: u64 = 0
+        for v in o.vivos {
+            let l: Vec<Opcion> = []
+            for x in v.entrada {
+                let partes: Vec<Parte> = []
+                for q in x.partes { partes.push(Parte { bus: q.bus, seg: q.seg, p: q.p, i: q.i, de: q.de, a: q.a, real: .None }) }
+                l.push(Opcion { id: x.id, partes: move partes, buses: x.buses, p10: x.p10, p50: x.p50, p90: x.p90, pena: x.pena, vivo: .None, medidas: 0, rapida: false, segura: false, directa: false, comoda: false })
+            }
+            for w in v.vueltas {
+                let fotos: Vec<Fotos> = []
+                for par in w.fotos {
+                    fotos.push(Fotos { codigo: par.codigo.clone(), antes: Foto.lee(std.bytes.of_str(par.antes)), despues: Foto.lee(std.bytes.of_str(par.despues)) })
+                }
+                con_vivo(c, tz, mut l, fotos)
+                assert l.len() == w.sale.len()
+                for i in 0..l.len() {
+                    let dados = [l[i].p10, l[i].p50, l[i].p90, l[i].pena, l[i].vivo ?? 0.0]
+                    if l[i].id != w.sale[i].id || l[i].medidas != w.sale[i].medidas { malos += 1 }
+                    for h in 0..5 {
+                        if !igual(dados[h], w.sale[i].v[h], 0.000001) { malos += 1 }
+                    }
+                    let marcas = [l[i].rapida, l[i].segura, l[i].directa, l[i].comoda]
+                    for h in 0..4 {
+                        if marcas[h] != w.sale[i].marcas[h] { malos += 1 }
+                    }
+                    let b: u64 = 0
+                    for q in l[i].partes {
+                        if !q.bus { continue }
+                        match (q.real, w.sale[i].real[b]) {
+                            (.Some(r), .Some(j)) => if !igual(r.min, j.min, 0.000001) || !parecido(r.antes, j.antes, 0.000001) || r.buses != j.buses || r.n != j.n { malos += 1 }
+                            (.None, .None) => {}
+                            _ => malos += 1
+                        }
+                        b += 1
+                        comparados += 1
+                    }
+                }
+            }
+        }
+        let resumen = "viajes ${o.vivos.len()}, tramos $comparados, distintos $malos"
+        let _ = dbg(resumen)
+        assert malos == 0
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cuadro_sin_asignar(c: red.Red, t: Trazado, v: [Rodando], mut q: Cuadro) {
+    for i in 0..50u64 { mover(c, t, 64800.0 + i.to_f64(), v, mut q) }
+}
+
+test "mover no pide memoria después del primer cuadro" {
+    provide { std.sys.Host } {
+        let c = la_red()?
+        let t = la_geometria(c)?
+        let v: Vec<Rodando> = []
+        flota(c, 64800.0, mut v)
+        let q = Cuadro.new()
+        mover(c, t, 64800.0, v, mut q)
+        assert v.len() > 1000 && q.ok.len() == v.len()
+        cuadro_sin_asignar(c, t, v, mut q)
+    }
+}
+
+test "fotos, mensajes y archivos dañados no tumban nada" {
+    provide { std.sys.Host } {
+        let c = la_red()?
+        let meta = archivo("${W}red.json")?
+        let bin = archivo("${W}red.bin")?
+        for corte in [0u64, 1, 2, 100, bin.len() / 2, bin.len() - 1] {
+            let r = try Trazado.lee(c, meta, bin.view_of()[0..corte])
+            assert r.is_err()
+        }
+        for corte in [0u64, 1, 50, meta.len() / 2] {
+            let r = try Trazado.lee(c, meta.view_of()[0..corte], bin)
+            // solo mira `arr`, que va al principio: con media `red.json` todavía puede armarse
+            assert r.is_err() || corte == meta.len() / 2
+            assert tabla_de(c, meta.view_of()[0..corte]).len() == 0
+        }
+        let base = std.bytes.of_str(r#"{"vehicles":[{"vehicle_id":"1","trip_id":2,"stop_name":"Á","latitude":4.6,"longitude":-74.1,"reported_at":"2026-12-23T17:48:00-05:00"},null,[[[[]]]]]}"#)
+        for corte in 0..base.len() { let _ = Foto.lee(base.view_of()[0..corte]) }
+        let r = std.rand.seeded(5)
+        for _ in 0..4000 {
+            let b = base.view_of().to_vec()
+            for _ in 0..1 + r.below(6) { b[r.below(b.len())] = r.below(256).to_u8() }
+            let _ = Foto.lee(b)
+        }
+        let hondo: Vec<u8> = Vec.filled(200000, '[')
+        assert Foto.lee(hondo).is_none()
+        let t = la_geometria(c)?
+        let n = Indice.new(c)
+        for x in [std.f64.NAN, std.f64.INFINITY, std.f64.NEG_INFINITY, 1.0e300] {
+            assert encarrila(c, t, n, Visto { x, z: x, cod: "C25", nom: "\u{FFFD}", sig: "ñ" }, .Some(std.u64.MAX)).is_none()
+        }
+    }
+}
+
+test "entradas fuera de rango no tumban horas" {
+    provide { std.sys.Host } {
+        let c = la_red()?
+        let b = Bus { id: "x", viaje: "", p: std.u64.MAX, j: 0, g: 0.0, u: 0.0, ts: 0.0, espera: 0.0 }
+        assert !horas(c, [b], 0, 0, 1, 0.0, 0.0).hay
+        assert horas(c, [], std.u64.MAX, 0, 1, 0.0, 0.0).h.len() == 0
+    }
+}

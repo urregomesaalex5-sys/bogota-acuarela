@@ -1,0 +1,65 @@
+// Las expresiones del original, una por una. Se compilan una sola vez.
+// `\b` y `\w` van como `(?-u:..)` porque en JavaScript solo cuentan las letras ASCII, y `$` es `\z`.
+namespace novedades
+
+pub struct Re {
+    pub m: regex.PcreMatcher
+}
+
+pub fn re(p: str) -> Re fails { regex.Refused } { Re { m: regex.compile_pcre(p)? } }
+
+pub fn Re.es(r: Re, s: str) -> bool { r.m.is_match(hay(s).view_of()) }
+
+/// Una coincidencia: dónde va y dónde quedó cada grupo, en bytes.
+pub struct Calce {
+    pub ini: u64
+    pub fin: u64
+    g: Vec<Option<regex.Span>>
+}
+
+pub fn Calce.hay_grupo(c: Calce, i: u64) -> bool { i < c.g.len() && c.g[i].is_some() }
+
+/// El texto del grupo `i` de la coincidencia sobre `s`; vacío si no participó.
+pub fn Calce.grupo(c: Calce, s: str, i: u64) -> str {
+    if i >= c.g.len() { return "" }
+    match c.g[i] {
+        .Some(q) => trozo(s, q.lo, q.hi)
+        .None => ""
+    }
+}
+
+pub fn Re.en(r: Re, b: [u8], at: u64) -> Option<Calce> {
+    if at > b.len() { return .None }
+    let .Some(g) = r.m.captures_at(b, at) else { return .None }
+    if g.len() == 0 { return .None }
+    let .Some(todo) = g[0] else { return .None }
+    .Some(Calce { ini: todo.lo, fin: todo.hi, g: move g })
+}
+
+pub fn Re.primero(r: Re, s: str) -> Option<Calce> { r.en(hay(s).view_of(), 0) }
+
+/// Todas las coincidencias que no se pisan, como con la bandera `g`.
+pub fn Re.todos(r: Re, s: str) -> Vec<Calce> {
+    let b = hay(s)
+    let o: Vec<Calce> = []
+    let at: u64 = 0
+    while r.en(b.view_of(), at) is .Some(c) {
+        at = if c.fin > c.ini { c.fin } else { c.fin + 1 }
+        o.push(move c)
+    }
+    o
+}
+
+/// `s.replace(patrón, por)`: la primera vez, o todas.
+pub fn Re.cambiar(r: Re, s: str, por: str, todas: bool) -> str {
+    let o: str = ""
+    let hecho: u64 = 0
+    for c in r.todos(s) {
+        o.push(trozo(s, hecho, c.ini))
+        o.push(por)
+        hecho = c.fin
+        if !todas { break }
+    }
+    o.push(cola(s, hecho))
+    o
+}

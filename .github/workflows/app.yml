@@ -39,6 +39,21 @@ jobs:
           cargo ndk -t arm64-v8a -t armeabi-v7a -p 26 -o ../app/src/main/jniLibs build --release --lib
           ls -l ../app/src/main/jniLibs/*
 
+      - name: Compilar el motor en Blood para Android
+        env:
+          BLOOD: "0.0.26"
+          SUMA: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
+        run: |
+          curl -fsSL --retry 3 -o /tmp/blood.tar.gz "https://github.com/anomalyco/blood/releases/download/v$BLOOD/blood-$BLOOD-linux-x86_64.tar.gz"
+          echo "$SUMA  /tmp/blood.tar.gz" | sha256sum -c -
+          mkdir -p /tmp/blood && tar -xzf /tmp/blood.tar.gz -C /tmp/blood
+          export PATH="/tmp/blood:$PATH" ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          cd blood
+          blood check
+          blood build motor --emit cdylib --target android-arm64 -o ../app/src/main/jniLibs/arm64-v8a/libsangre.so
+          ls -l ../app/src/main/jniLibs/arm64-v8a
+
       - name: Preparar firma
         id: firma
         env:
@@ -59,7 +74,7 @@ jobs:
           B=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           "$B/apksigner" verify --print-certs Bogota.apk
           "$B/aapt2" dump badging Bogota.apk | head -3
-          unzip -l Bogota.apk | grep libmotor
+          unzip -l Bogota.apk | grep -E 'libmotor|libsangre'
           rm -f app/bogota.keystore
 
       - uses: actions/upload-artifact@v4
@@ -68,6 +83,7 @@ jobs:
           path: Bogota.apk
 
       - name: Sacar versión
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

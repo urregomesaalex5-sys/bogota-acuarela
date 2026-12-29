@@ -1,0 +1,123 @@
+namespace vivo
+
+// Las respuestas correctas las genera /home/claude/blood/oro/vivo (ver gen.js, gen2.js y rust/).
+priv const W: str = "/home/claude/bogota-acuarela/app/src/main/assets/web/"
+priv const ORO: str = "/home/claude/blood/oro/vivo/"
+
+priv fn archivo(f: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.read(f)? }
+
+priv fn la_red() -> red.Red needs { std.sys.Fs } fails { std.sys.IoError, red.Malo } {
+    red.Red.lee(archivo("${W}red.json")?, archivo("${W}red.bin")?)?
+}
+
+priv fn cerca(a: f64, b: f64) -> bool {
+    if std.f64.is_nan(a) || std.f64.is_nan(b) { return std.f64.is_nan(a) && std.f64.is_nan(b) }
+    a == b || std.f64.abs(a - b) <= 0.000001 * std.f64.max(std.f64.abs(a), std.f64.abs(b)) || std.f64.abs(a - b) <= 0.000000001
+}
+
+// El `{:?}` de Rust escribe `NaN` e `inf`, que `parse_f64` también entiende.
+priv fn real(s: str) -> f64 fails { std.Malformed } { std.num.parse_f64(s)? }
+
+test "la tabla incrustada es la del motor" {
+    provide { std.sys.Host } {
+        let j = std.sys.Fs.read_text("/home/claude/bogota-acuarela/motor/src/rutas-id.json")?
+        assert j == RUTAS_ID
+    }
+}
+
+test "GTFS-Realtime igual que el motor en Rust" {
+    provide { std.sys.Host } {
+        let c = la_red()?
+        let t = tabla(c)
+        let esperado = std.sys.Fs.read_text("${ORO}esperado.txt")?
+        let antes: Vec<Bus> = []
+        let leidos: Vec<Bus> = []
+        let cual: u64 = 0
+        let seg: f64 = 0.0
+        let ya: f64 = 0.0
+        let dia: u64 = 0
+        let rutas: u64 = 0
+        let casos: u64 = 0
+        let montados: u64 = 0
+        let horarios: u64 = 0
+        let malos: u64 = 0
+        for l in esperado.lines() {
+            let tipo = l.byte(0)
+            let resto: str = l[2..l.len()].clone()
+            if tipo == 'T' {
+                let q = resto.split(" ")
+                let v = t.get_view(q[0]) ?? []
+                assert v.len() + 1 == q.len()
+                for i in 0..v.len() { assert v[i] == std.num.parse_u64(q[i + 1])? }
+                rutas += 1
+            } else if tipo == 'C' {
+                let q = resto.split(" ")
+                seg = real(q[1])?
+                ya = real(q[2])?
+                dia = std.num.parse_u64(q[3])?
+                c.dia = std.num.min(dia, 2)
+                let pb = archivo("${ORO}${q[0]}")?
+                casos += 1
+                let _ = std.mem.replace(mut leidos, [])
+                let dio = try {
+                    let r = buses(c, t, antes, pb, seg, ya, dia)?
+                    let texto = r.texto()
+                    antes = move r.buses
+                    texto
+                } catch {
+                    Falla { que } => "!$que"
+                }
+                leidos = [Bus { id: dio, viaje: "", p: 0, j: 0, g: 0.0, u: 0.0, ts: 0.0, espera: 0.0 }]
+                cual = 0
+            } else if tipo == 'R' {
+                if leidos[0].id != resto {
+                    malos += 1
+                    if malos < 9 {
+                        let dado: str = leidos[0].id.clone()
+                        let i: u64 = 0
+                        while i < dado.len() && i < resto.len() && dado.byte(i) == resto.byte(i) { i += 1 }
+                        let de = std.num.max(i, 80) - 80
+                        std.sys.Fs.write("/home/claude/blood/obra/vivo/dif$malos.txt", std.bytes.of_str("caso $casos byte $i\nblood ${std.text.from_utf8_lossy(std.bytes.of_str(dado).view_of()[de..std.num.min(dado.len(), i + 80)])}\nrust  ${std.text.from_utf8_lossy(std.bytes.of_str(resto).view_of()[de..std.num.min(resto.len(), i + 80)])}\n"))?
+                    }
+                }
+            } else if tipo == 'B' {
+                let q = resto.split(" ")
+                let b = antes.get_view(cual)
+                let bien = if b is .Some(x) { cerca(x.u, real(q[0])?) && cerca(x.g, real(q[1])?) && cerca(x.espera, real(q[2])?) } else { false }
+                if !bien { malos += 1 }
+                cual += 1
+                montados += 1
+            } else if tipo == 'H' {
+                let q = resto.split(" ")
+                let r = horas(c, antes, std.num.parse_u64(q[0])?, std.num.parse_u64(q[1])?, std.num.parse_u64(q[2])?, seg, ya)
+                let bien = r.hay == (q[3] == "1") && r.h.len() + 4 == q.len()
+                if bien {
+                    for i in 0..r.h.len() {
+                        if !cerca(r.h[i], real(q[4 + i])?) { malos += 1 }
+                    }
+                } else {
+                    malos += 1
+                }
+                horarios += 1
+            }
+        }
+        let resumen = "rutas $rutas, casos $casos, buses $montados, horas $horarios, distintos $malos"
+        let _ = dbg(resumen)
+        assert malos == 0
+        assert casos > 900 && montados > 15000
+    }
+}
+
+test "nada de fuera tumba el lector" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    let leidos: u64 = 0
+    let fallados: u64 = 0
+    for _ in 0..3000 {
+        let b: Vec<u8> = []
+        for _ in 0..r.below(200) { b.push(r.below(256).to_u8()) }
+        let dio = try lee(b)
+        if dio.is_ok() { leidos += 1 } else { fallados += 1 }
+        let _ = Foto.lee(b)
+    }
+    assert leidos + fallados == 3000
+}

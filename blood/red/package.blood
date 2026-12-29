@@ -1,0 +1,6 @@
+/// Red de buses: paradas, trazados y horarios. Distancias en km, tiempos en segundos desde medianoche.
+Package {
+    name: "red"
+    caps: []
+    test_caps: [.Fs, .Clock, .Env]
+}

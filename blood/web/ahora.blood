@@ -1,0 +1,37 @@
+// «Qué pasa ahora»: las llamadas de red las hace JavaScript; aquí entran las respuestas como texto.
+namespace web
+
+priv fn armar_lector(cruces: [u8], meta: [u8], lugares: [u8]) -> u64 fails { red.Malo, regex.Refused } {
+    let mapa = novedades.Mapa.de_json(cruces)?
+    let tablas = novedades.Tablas.de_json(meta, lugares)?
+    std.hot.box_new(novedades.Lector.new(move mapa, move tablas)?)
+}
+
+/// `cruces.json`, `red.json` y `lugares.json`.
+@export("w_ahora")
+pub fn lector_nuevo(cruces: [u8], meta: [u8], lugares: [u8]) -> u64 {
+    armar_lector(cruces, meta, lugares) catch {
+        red.Malo { .. } => 0
+        regex.Refused { .. } => 0
+    }
+}
+
+/// `t` trae seguidas las respuestas de alertas, lluvia, agenda, movilidad, viales y cierres; `largos`
+/// dice cuánto ocupa cada una (0: no llegó). Escribe en `o` el JSON de `Ahora`.
+@export("w_ahora_lee")
+pub fn lector_lee(h: u64, t: [u8], largos: [f64], cuando: f64, mut o: [u8]) -> u32 {
+    if largos.len() < 6 { return 0 }
+    let tx = Textos { at: 0 }
+    let r = novedades.Respuestas {
+        alertas: tx.sig(t, largos[0]),
+        lluvia: tx.sig(t, largos[1]),
+        agenda: tx.sig(t, largos[2]),
+        movilidad: tx.sig(t, largos[3]),
+        viales: tx.sig(t, largos[4]),
+        cierres: tx.sig(t, largos[5]),
+    }
+    let s = std.hot.with_box<novedades.Lector, str>(h, { l => novedades.Ahora.json(novedades.Lector.leer(l, r, cuando.to_i64())) })
+    if s.len() > o.len() { return LLENO }
+    for i in 0..s.len() { o[i] = s.byte(i) }
+    s.len().to_u32()
+}

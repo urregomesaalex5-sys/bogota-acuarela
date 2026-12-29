@@ -1,0 +1,258 @@
+namespace novedades
+
+// Respuestas del ahora.js original: ver genera.js junto a ellas.
+priv const ORO: str = "/home/claude/blood/oro/novedades"
+priv const WEB: str = "../app/src/main/assets/web"
+
+priv fn lector() -> Lector needs { std.sys.Fs } fails { std.sys.IoError, red.Malo, regex.Refused } {
+    let mapa = Mapa.de_json(std.sys.Fs.read("$WEB/cruces.json")?)?
+    let tablas = Tablas.de_json(std.sys.Fs.read("$WEB/red.json")?, std.sys.Fs.read("$WEB/lugares.json")?)?
+    Lector.new(move mapa, move tablas)?
+}
+
+priv fn corto(v: std.json.Value) -> str {
+    let s = std.json.encode(v)
+    s[0..corte_en(s, 300)].clone()
+}
+
+priv fn hijo(ruta: str, k: str) -> str {
+    let s: str = ruta.clone()
+    s.push(".")
+    s.push(k)
+    s
+}
+
+// La primera diferencia entre lo mío y lo del original: orden de claves aparte, todo igual; los números, casi.
+priv fn distinto(mio: std.json.Value, suyo: std.json.Value, ruta: str) -> Option<str> {
+    match suyo {
+        .Number { .. } => {
+            if mio.as_f64() is .Some(a) && suyo.as_f64() is .Some(b) {
+                if std.f64.abs(a - b) <= 0.000001 * std.f64.max(1.0, std.f64.abs(b)) { return .None }
+            }
+        }
+        .List { items } => {
+            let m = elementos(mio)
+            if mio.is_array() && m.len() == items.len() {
+                for i in 0..items.len() {
+                    if distinto(m[i], items[i], hijo(ruta, "$i")) is .Some(d) { return .Some(d.clone()) }
+                }
+                return .None
+            }
+            // con distinta cantidad, la primera posición que no cuadra dice más que las dos listas
+            for i in 0..std.num.min(m.len(), items.len()) {
+                if distinto(m[i], items[i], hijo(ruta, "$i(de ${m.len()} contra ${items.len()})")) is .Some(d) { return .Some(d.clone()) }
+            }
+        }
+        .Object { keys, values } => {
+            if mio is .Object { keys: mias, .. } {
+                if mias.len() == keys.len() {
+                    for i in 0..keys.len() {
+                        if distinto(campo(mio, keys[i]), values[i], hijo(ruta, keys[i])) is .Some(d) { return .Some(d.clone()) }
+                    }
+                    return .None
+                }
+            }
+        }
+        _ => {
+            if std.json.encode(mio) == std.json.encode(suyo) { return .None }
+        }
+    }
+    let a = corto(mio)
+    let b = corto(suyo)
+    .Some("$ruta\n    mio  $a\n    suyo $b")
+}
+
+priv fn valor_de(s: str) -> std.json.Value fails { std.json.Bad } { std.json.decode_value_bytes(hay(s).view_of(), 64)? }
+
+priv fn respuestas(r: std.json.Value) -> Respuestas {
+    Respuestas {
+        alertas: texto_de(campo(r, "alertas")),
+        lluvia: texto_de(campo(r, "lluvia")),
+        agenda: texto_de(campo(r, "agenda")),
+        movilidad: texto_de(campo(r, "movilidad")),
+        viales: texto_de(campo(r, "viales")),
+        cierres: texto_de(campo(r, "cierres")),
+    }
+}
+
+priv fn casos() -> std.json.Value needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad } {
+    std.json.decode_value_bytes(std.sys.Fs.read("$ORO/casos.json")?, 64)?
+}
+
+priv fn instante_de(c: std.json.Value) -> i64 { numero_de(campo(c, "cuando")).to_i64() }
+
+priv fn mencion_json(m: Mencion) -> str {
+    let claves: str = ""
+    for i in 0..m.claves.len() {
+        if i > 0 { claves.push(",") }
+        claves.push(std.json.encode(m.claves[i]))
+    }
+    let e = std.json.encode(m.etiqueta)
+    "{\"claves\":[$claves],\"etiqueta\":$e,\"plural\":${m.plural},\"de_plural\":${m.de_plural}}"
+}
+
+priv fn lugar_json(r: Option<Lugar>) -> str {
+    let .Some(l) = r else { return "null" }
+    let .Some(p) = l.p else { return "null" }
+    let precision: str = if l.exacta { "exacta" } else { "aproximada" }.clone()
+    let e = std.json.encode(l.etiqueta)
+    let hasta: str = ""
+    if l.hasta is .Some(h) { hasta = ",\"hasta\":[${h.x},${h.z}]" }
+    "{\"x\":${p.x},\"z\":${p.z},\"precision\":\"$precision\",\"etiqueta\":$e$hasta}"
+}
+
+test "menciona las vías igual que el original" {
+    provide { std.sys.Host } {
+        let l = lector()?
+        let lista = elementos(campo(casos()?, "menciones"))
+        let malos: u64 = 0
+        for i in 0..lista.len() {
+            let t = texto_de(campo(lista[i], "t"))
+            let ms = l.sitios.menciones(t)
+            let o: str = "["
+            for k in 0..ms.len() {
+                if k > 0 { o.push(",") }
+                o.push(mencion_json(ms[k]))
+            }
+            o.push("]")
+            if distinto(valor_de(o)?, campo(lista[i], "esp"), "m") is .Some(d) {
+                malos += 1
+                if malos <= 6 { std.sys.Stdio.eprintln("$t\n  $d") }
+            }
+        }
+        std.sys.Stdio.eprintln("menciones: ${lista.len()} textos, $malos distintos")
+        assert lista.len() == 6000
+        assert malos == 0
+    }
+}
+
+test "ubica igual que el original" {
+    provide { std.sys.Host } {
+        let l = lector()?
+        let lista = elementos(campo(casos()?, "ubicar"))
+        let malos: u64 = 0
+        for i in 0..lista.len() {
+            let t = texto_de(campo(lista[i], "t"))
+            let c = texto_de(campo(lista[i], "c"))
+            let mio = valor_de(lugar_json(l.ubicar(t, c)))?
+            if distinto(mio, campo(lista[i], "esp"), "u") is .Some(d) {
+                malos += 1
+                if malos <= 6 { std.sys.Stdio.eprintln("$t | $c\n  $d") }
+            }
+        }
+        std.sys.Stdio.eprintln("ubicar: ${lista.len()} textos, $malos distintos")
+        assert lista.len() == 6000
+        assert malos == 0
+    }
+}
+
+test "lee las respuestas igual que el original" {
+    provide { std.sys.Host } {
+        let l = lector()?
+        let lista = elementos(campo(casos()?, "leer"))
+        let malos: u64 = 0
+        for i in 0..lista.len() {
+            let r = respuestas(campo(lista[i], "r"))
+            let mio = valor_de(l.leer(r, instante_de(lista[i])).json())?
+            if distinto(mio, campo(lista[i], "esp"), "r") is .Some(d) {
+                malos += 1
+                if malos <= 6 { std.sys.Stdio.eprintln("caso $i\n  $d") }
+            }
+        }
+        std.sys.Stdio.eprintln("leer: ${lista.len()} casos, $malos distintos")
+        assert lista.len() == 1501
+        assert malos == 0
+    }
+}
+
+// Entradas estropeadas a propósito (basura.js): nada tumba el programa, y sale lo mismo que en el original.
+priv fn basura(clave: str) -> Vec<std.json.Value> needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad } {
+    elementos(campo(std.json.decode_value_bytes(std.sys.Fs.read("$ORO/basura.json")?, 64)?, clave))
+}
+
+test "lecturas dañadas" {
+    provide { std.sys.Host } {
+        let l = lector()?
+        let lista = basura("leer")?
+        let malos: u64 = 0
+        for i in 0..lista.len() {
+            let r = respuestas(campo(lista[i], "r"))
+            let salida = l.leer(r, instante_de(lista[i])).json()
+            if distinto(valor_de(salida)?, campo(lista[i], "esp"), "r") is .Some(d) {
+                malos += 1
+                if malos <= 6 { std.sys.Stdio.eprintln("caso $i\n  $d") }
+            }
+        }
+        assert lista.len() == 1200
+        assert malos == 0
+    }
+}
+
+test "textos dañados" {
+    provide { std.sys.Host } {
+        let l = lector()?
+        let lista = basura("ubicar")?
+        let malos: u64 = 0
+        for i in 0..lista.len() {
+            let t = texto_de(campo(lista[i], "t"))
+            let c = texto_de(campo(lista[i], "c"))
+            if distinto(valor_de(lugar_json(l.ubicar(t, c)))?, campo(lista[i], "esp"), "u") is .Some(d) {
+                malos += 1
+                if malos <= 6 { std.sys.Stdio.eprintln("${std.json.encode(t)} | $c\n  $d") }
+            }
+        }
+        assert lista.len() == 6000
+        assert malos == 0
+    }
+}
+
+test "ninguna tabla dañada tumba el programa" {
+    provide { std.sys.Host } {
+        let malas = ["", "{", "[]", "null", "{\"v\":3,\"i\":4}", "{\"v\":[],\"i\":[\"##\"]}", "{\"v\":[\"K1\"],\"i\":[\"~~~~~~~~~~~~~~\"]}", "{\"v\":[\"K1\",\"C1\"],\"i\":[\"#\",\"##$$\",\"é€ñ\",7,null]}", "{\"v\":[null,5,\"\"],\"n\":{\"x\":5},\"i\":[\"######\"]}", "{\"v\":[\"C\",\"@\",\"KK\"],\"i\":[\"##$#####%#####\"]}", "{\"gru\":[[1],[\"a\",\"b\",\"c\",1],7]}", "{\"l\":{\"Parques\":[[5],[\"x\"],null]}}"]
+        for mala in malas {
+            let mapa = Mapa.de_json(hay(mala).view_of()) catch { red.Malo { .. } => Mapa.vacio() }
+            let tablas = Tablas.de_json(hay(mala).view_of(), hay(mala).view_of()) catch { red.Malo { .. } => Tablas.vacias() }
+            let l = Lector.new(move mapa, move tablas)?
+            for t in ["Carrera 1 con calle 1", "Cierre en la Autopista Norte", "Portal Norte", "Calle 999 # 5 - 3"] {
+                let _ = l.ubicar(t, "")
+            }
+        }
+        // y el índice verdadero, cortado en cualquier parte
+        let entero = std.sys.Fs.read("$WEB/cruces.json")?
+        for n in 1..20u64 {
+            let corte = entero.view_of()[0..entero.len() * n / 20]
+            let _ = Mapa.de_json(corte) catch { red.Malo { .. } => Mapa.vacio() }
+        }
+    }
+}
+
+test "tiempos" {
+    provide { std.sys.Host } {
+        let t0 = std.perf.now_ns()
+        let l = lector()?
+        let t1 = std.perf.now_ns()
+        let doc = casos()?
+        let leer = elementos(campo(doc, "leer"))
+        let entradas: Vec<Respuestas> = []
+        let cuandos: Vec<i64> = []
+        for i in 0..leer.len() {
+            entradas.push(respuestas(campo(leer[i], "r")))
+            cuandos.push(instante_de(leer[i]))
+        }
+        let sueltos = elementos(campo(doc, "ubicar"))
+        let textos: Vec<str> = []
+        let contextos: Vec<str> = []
+        for i in 0..sueltos.len() {
+            textos.push(texto_de(campo(sueltos[i], "t")))
+            contextos.push(texto_de(campo(sueltos[i], "c")))
+        }
+        let n: u64 = 0
+        let t2 = std.perf.now_ns()
+        for i in 0..entradas.len() { n += l.leer(entradas[i], cuandos[i]).json().len() }
+        let t3 = std.perf.now_ns()
+        for i in 0..textos.len() { n += if l.ubicar(textos[i], contextos[i]).is_some() { 1u64 } else { 0u64 } }
+        let t4 = std.perf.now_ns()
+        let _ = n.black_box()
+        std.sys.Stdio.eprintln("crear_ms ${(t1 - t0) / 1000000} leer_us ${(t3 - t2) / 1501 / 1000} ubicar_ns ${(t4 - t3) / 6000}")
+    }
+}

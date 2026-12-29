@@ -1,0 +1,673 @@
+namespace direcciones
+
+/// Sobre qué eje se cuenta una vía: las calles (y diagonales) o las carreras (y transversales).
+@derive(Copy, Eq, Show)
+pub enum Eje { Calle, Carrera }
+
+/// Un cruce pedido: coordenada de calle `c`, de carrera `k` y los metros `m` de la placa.
+@derive(Copy)
+pub struct Sitio {
+    pub via: Eje
+    pub c: f64
+    pub k: f64
+    pub m: Option<u64>
+    pub sur: bool
+    pub este: bool
+}
+
+@derive(Copy)
+pub enum Direccion {
+    Cruce(Sitio)
+    /// Solo se dijo una vía ("Calle 80"): no alcanza para ubicar.
+    Via { eje: Eje, v: f64 }
+}
+
+@derive(Copy)
+pub struct Ubicada {
+    pub p: red.Xz
+    pub exacta: bool
+    /// Distancia, en cuadras de la numeración, al cruce conocido más parecido.
+    pub d: f64
+}
+
+// ---------- el texto en limpio ----------
+
+// El texto se reduce a ASCII en mayúsculas. Fuera de ASCII solo importan tres cosas: los espacios, los
+// signos º y ° (hacen de "No.") y todo lo demás, que estorba igual sin importar qué sea.
+priv const ORDINAL: u8 = 1
+priv const OTRO: u8 = 2
+
+priv struct Base {
+    letra: str
+    de: str
+}
+
+// Las letras que quedan en una ASCII al quitarles la tilde o pasarlas a mayúscula.
+priv const BASES: [Base; 25] = [
+    Base { letra: "A", de: "ÀÁÂÃÄÅàáâãäåĀāĂăĄąǍǎǞǟǠǡǺǻȀȁȂȃȦȧḀḁẠạẢảẤấẦầẨẩẪẫẬậẮắẰằẲẳẴẵẶặÅ" },
+    Base { letra: "B", de: "ḂḃḄḅḆḇ" },
+    Base { letra: "C", de: "ÇçĆćĈĉĊċČčḈḉ" },
+    Base { letra: "D", de: "ĎďḊḋḌḍḎḏḐḑḒḓ" },
+    Base { letra: "E", de: "ÈÉÊËèéêëĒēĔĕĖėĘęĚěȄȅȆȇȨȩḔḕḖḗḘḙḚḛḜḝẸẹẺẻẼẽẾếỀềỂểỄễỆệ" },
+    Base { letra: "F", de: "Ḟḟ" },
+    Base { letra: "G", de: "ĜĝĞğĠġĢģǦǧǴǵḠḡ" },
+    Base { letra: "H", de: "ĤĥȞȟḢḣḤḥḦḧḨḩḪḫẖ" },
+    Base { letra: "I", de: "ÌÍÎÏìíîïĨĩĪīĬĭĮįİıǏǐȈȉȊȋḬḭḮḯỈỉỊị" },
+    Base { letra: "J", de: "Ĵĵǰ" },
+    Base { letra: "K", de: "ĶķǨǩḰḱḲḳḴḵ\u{212a}" },
+    Base { letra: "L", de: "ĹĺĻļĽľḶḷḸḹḺḻḼḽ" },
+    Base { letra: "M", de: "ḾḿṀṁṂṃ" },
+    Base { letra: "N", de: "ÑñŃńŅņŇňǸǹṄṅṆṇṈṉṊṋ" },
+    Base { letra: "O", de: "ÒÓÔÕÖòóôõöŌōŎŏŐőƠơǑǒǪǫǬǭȌȍȎȏȪȫȬȭȮȯȰȱṌṍṎṏṐṑṒṓỌọỎỏỐốỒồỔổỖỗỘộỚớỜờỞởỠỡỢợ" },
+    Base { letra: "P", de: "ṔṕṖṗ" },
+    Base { letra: "R", de: "ŔŕŖŗŘřȐȑȒȓṘṙṚṛṜṝṞṟ" },
+    Base { letra: "S", de: "ŚśŜŝŞşŠšſȘșṠṡṢṣṤṥṦṧṨṩẛ" },
+    Base { letra: "T", de: "ŢţŤťȚțṪṫṬṭṮṯṰṱẗ" },
+    Base { letra: "U", de: "ÙÚÛÜùúûüŨũŪūŬŭŮůŰűŲųƯưǓǔǕǖǗǘǙǚǛǜȔȕȖȗṲṳṴṵṶṷṸṹṺṻỤụỦủỨứỪừỬửỮữỰự" },
+    Base { letra: "V", de: "ṼṽṾṿ" },
+    Base { letra: "W", de: "ŴŵẀẁẂẃẄẅẆẇẈẉẘ" },
+    Base { letra: "X", de: "ẊẋẌẍ" },
+    Base { letra: "Y", de: "ÝýÿŶŷŸȲȳẎẏẙỲỳỴỵỶỷỸỹ" },
+    Base { letra: "Z", de: "ŹźŻżŽžẐẑẒẓẔẕ" },
+]
+
+priv fn es_espacio(c: u32) -> bool {
+    match c {
+        0x20 | 0x09 | 0x0a | 0x0b | 0x0c | 0x0d | 0xa0 | 0x1680 | 0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000 | 0xfeff => true
+        _ => c >= 0x2000 && c <= 0x200a
+    }
+}
+
+priv fn llano(t: str) -> Vec<u8> {
+    let o = Vec.with_capacity<u8>(t.len())
+    for ch in t.chars() {
+        let c: u32 = ch
+        if es_espacio(c) {
+            o.push(' ')
+        } else if c < 128 {
+            let b = c.to_u8()
+            o.push(if b >= 'a' && b <= 'z' { b - 32 } else if b == ORDINAL { OTRO } else { b })
+        } else if c >= 0x300 && c <= 0x36f {
+            continue
+        } else if c == 0xb0 || c == 0xba {
+            o.push(ORDINAL)
+        } else {
+            fuera_de_ascii(mut o, std.text.from_scalar(c), c)
+        }
+    }
+    o
+}
+
+priv fn fuera_de_ascii(mut o: Vec<u8>, letra: str, c: u32) {
+    let suelta = match c {
+        0x37e => ";"
+        0xdf => "SS"
+        0xfb00 => "FF"
+        0xfb01 => "FI"
+        0xfb02 => "FL"
+        0xfb03 => "FFI"
+        0xfb04 => "FFL"
+        0xfb05 | 0xfb06 => "ST"
+        _ => ""
+    }
+    if !suelta.is_empty() {
+        for i in 0..suelta.len() { o.push(suelta.byte(i)) }
+        return
+    }
+    for b in BASES {
+        if b.de.contains(letra) { o.push(b.letra.byte(0)); return }
+    }
+    o.push(OTRO)
+}
+
+@inline
+priv fn en(s: [u8], i: u64) -> u8 { if i < s.len() { s[i] } else { 0 } }
+
+@inline
+priv fn es_digito(b: u8) -> bool { b >= '0' && b <= '9' }
+
+@inline
+priv fn es_letra(b: u8) -> bool { b >= 'A' && b <= 'Z' }
+
+// El `\w` de JavaScript (aquí ya no hay minúsculas).
+@inline
+priv fn es_palabra(b: u8) -> bool { es_letra(b) || es_digito(b) || b == '_' }
+
+/// Si entre `i - 1` e `i` hay frontera de palabra.
+priv fn frontera(s: [u8], i: u64) -> bool { (i > 0 && es_palabra(s[i - 1])) != es_palabra(en(s, i)) }
+
+priv fn empieza(s: [u8], i: u64, que: str) -> bool {
+    if i + que.len() > s.len() { return false }
+    for k in 0..que.len() {
+        if s[i + k] != que.byte(k) { return false }
+    }
+    true
+}
+
+// Largo de "No.", "N°", "Nro", "Número" o "#" que empiece en `i`; 0 si no hay.
+priv fn marca_numero(s: [u8], i: u64) -> u64 {
+    if s[i] == 'N' && frontera(s, i) {
+        let j = i + 1
+        while en(s, j) == 'U' || en(s, j) == 'O' || en(s, j) == ORDINAL { j += 1 }
+        if en(s, j) == '.' { return j + 1 - i }
+        if (en(s, i + 1) == 'O' || en(s, i + 1) == ORDINAL) && frontera(s, i + 2) { return 2 }
+    }
+    if empieza(s, i, "NUMERO") { return 6 }
+    if empieza(s, i, "NRO") { return 3 }
+    if s[i] == '#' { return 1 }
+    if s[i] == 'N' && en(s, i + 1) == ORDINAL { return 2 }
+    0
+}
+
+// Los "No." pasan a "#", la puntuación a espacios y los espacios seguidos a uno solo.
+priv fn normalizar(t: str) -> Vec<u8> {
+    let s = llano(t)
+    let o = Vec.with_capacity<u8>(s.len() + 8)
+    let i: u64 = 0
+    while i < s.len() {
+        let n = marca_numero(s, i)
+        if n > 0 {
+            poner(mut o, ' ')
+            poner(mut o, '#')
+            poner(mut o, ' ')
+            i += n
+        } else {
+            let b = s[i]
+            poner(mut o, if b == '.' || b == ',' || b == ';' { ' ' } else { b })
+            i += 1
+        }
+    }
+    if o.len() > 0 && o[o.len() - 1] == ' ' { let _ = o.pop() ?? ' ' }
+    o
+}
+
+priv fn poner(mut o: Vec<u8>, b: u8) {
+    if b == ' ' && (o.len() == 0 || o[o.len() - 1] == ' ') { return }
+    o.push(b)
+}
+
+// ---------- avenidas con nombre ----------
+
+priv struct Avenida {
+    nombres: str
+    via: str
+}
+
+priv const AVENIDAS: [Avenida; 11] = [
+    Avenida { nombres: "ELDORADO|EL DORADO|JORGE ELIECER GAITAN", via: "CALLE 26" },
+    Avenida { nombres: "BOYACA", via: "CARRERA 72" },
+    Avenida { nombres: "AUTOPISTA NORTE|AUTONORTE|AUTO NORTE", via: "CARRERA 45" },
+    Avenida { nombres: "CARACAS", via: "CARRERA 14" },
+    Avenida { nombres: "NQS|CIUDAD DE QUITO", via: "CARRERA 30" },
+    Avenida { nombres: "CIRCUNVALAR", via: "CARRERA 1" },
+    Avenida { nombres: "PRIMERO DE MAYO|1 DE MAYO", via: "CALLE 22 SUR" },
+    Avenida { nombres: "CIUDAD DE CALI", via: "CARRERA 86" },
+    Avenida { nombres: "JIMENEZ", via: "CALLE 13" },
+    Avenida { nombres: "SEPTIMA", via: "CARRERA 7" },
+    Avenida { nombres: "LAS AMERICAS|AMERICAS", via: "CALLE 6" }
+]
+
+priv const PREFIJOS: [str; 6] = ["AVENIDA ", "AV ", "CARRERA ", "KR ", "CALLE ", ""]
+priv const ARTICULOS: [str; 5] = ["DE ", "DEL ", "LA ", "EL ", ""]
+
+// Fin de la primera forma de escribir la avenida que empiece en `i`.
+priv fn calza_avenida(s: [u8], i: u64, nombres: [str]) -> Option<u64> {
+    for p in PREFIJOS {
+        if !empieza(s, i, p) { continue }
+        for a in ARTICULOS {
+            if !empieza(s, i + p.len(), a) { continue }
+            let j = i + p.len() + a.len()
+            for n in nombres {
+                if empieza(s, j, n) && frontera(s, j + n.len()) { return .Some(j + n.len()) }
+            }
+        }
+    }
+    .None
+}
+
+// Cambia la primera mención de cada avenida por su número.
+priv fn con_numeros(move texto: Vec<u8>) -> Vec<u8> {
+    let s = texto
+    for av in AVENIDAS {
+        let nombres = av.nombres.split("|")
+        for i in 0..s.len() {
+            if !es_palabra(s[i]) || !frontera(s, i) { continue }
+            if calza_avenida(s, i, nombres) is .Some(fin) {
+                let o = s.view_of()[0..i].to_vec()
+                for k in 0..av.via.len() { o.push(av.via.byte(k)) }
+                for k in fin..s.len() { o.push(s[k]) }
+                s = o
+                break
+            }
+        }
+    }
+    s
+}
+
+// "40A" pasa a "40 A" y "40BIS" a "40 BIS".
+priv fn separar(s: [u8]) -> Vec<u8> {
+    let o = Vec.with_capacity<u8>(s.len() + 4)
+    let i: u64 = 0
+    while i < s.len() {
+        if !es_digito(s[i]) || !frontera(s, i) {
+            o.push(s[i])
+            i += 1
+            continue
+        }
+        while es_digito(en(s, i)) {
+            o.push(s[i])
+            i += 1
+        }
+        if (es_letra(en(s, i)) && !es_palabra(en(s, i + 1))) || empieza(s, i, "BIS") { o.push(' ') }
+    }
+    o
+}
+
+// ---------- la dirección ----------
+
+priv struct Tipo {
+    nombre: str
+    eje: Eje
+}
+
+// El orden importa: gana la primera forma que calce.
+priv const TIPOS: [Tipo; 30] = [
+    Tipo { nombre: "AVENIDA CALLE", eje: .Calle },
+    Tipo { nombre: "AV CALLE", eje: .Calle },
+    Tipo { nombre: "AV CL", eje: .Calle },
+    Tipo { nombre: "AV CLL", eje: .Calle },
+    Tipo { nombre: "AC", eje: .Calle },
+    Tipo { nombre: "AVENIDA CARRERA", eje: .Carrera },
+    Tipo { nombre: "AV CARRERA", eje: .Carrera },
+    Tipo { nombre: "AV CRA", eje: .Carrera },
+    Tipo { nombre: "AV CR", eje: .Carrera },
+    Tipo { nombre: "AV KR", eje: .Carrera },
+    Tipo { nombre: "AK", eje: .Carrera },
+    Tipo { nombre: "CALLE", eje: .Calle },
+    Tipo { nombre: "CLL", eje: .Calle },
+    Tipo { nombre: "CL", eje: .Calle },
+    Tipo { nombre: "CARRERA", eje: .Carrera },
+    Tipo { nombre: "CRA", eje: .Carrera },
+    Tipo { nombre: "KRA", eje: .Carrera },
+    Tipo { nombre: "KR", eje: .Carrera },
+    Tipo { nombre: "CR", eje: .Carrera },
+    Tipo { nombre: "K", eje: .Carrera },
+    Tipo { nombre: "C", eje: .Calle },
+    Tipo { nombre: "DIAGONAL", eje: .Calle },
+    Tipo { nombre: "DIAG", eje: .Calle },
+    Tipo { nombre: "DG", eje: .Calle },
+    Tipo { nombre: "TRANSVERSAL", eje: .Carrera },
+    Tipo { nombre: "TRANSV", eje: .Carrera },
+    Tipo { nombre: "TRV", eje: .Carrera },
+    Tipo { nombre: "TV", eje: .Carrera },
+    Tipo { nombre: "TR", eje: .Carrera },
+    Tipo { nombre: "T", eje: .Carrera }
+]
+
+/// Un número de vía ya convertido en posición, y si vino marcado "sur" (`'S'`) o "este" (`'E'`).
+@derive(Copy)
+priv struct Numero {
+    v: f64
+    neg: u8
+}
+
+@derive(Copy)
+priv struct Leido {
+    n: Numero
+    fin: u64
+}
+
+priv fn espacios(s: [u8], mut i: u64) {
+    while en(s, i) == ' ' { i += 1 }
+}
+
+// Una letra que no sea el comienzo de una palabra; 0 si no la hay.
+priv fn letra_suelta(s: [u8], mut i: u64) -> u8 {
+    if !es_letra(en(s, i)) || es_letra(en(s, i + 1)) { return 0 }
+    i += 1
+    s[i - 1]
+}
+
+// "SUR", "S", "ESTE" o "E": devuelve 'S', 'E' o 0.
+priv fn punto_cardinal(s: [u8], mut i: u64) -> u8 {
+    let c = en(s, i)
+    if empieza(s, i, "SUR") {
+        i += 3
+    } else if empieza(s, i, "ESTE") {
+        i += 4
+    } else if (c == 'S' || c == 'E') && !es_letra(en(s, i + 1)) {
+        i += 1
+    } else {
+        return 0
+    }
+    c
+}
+
+// Número, letra, bis, otra letra y punto cardinal: "72 A BIS B SUR".
+priv fn numero(s: [u8], desde: u64) -> Option<Leido> {
+    let i = desde
+    let n: u64 = 0
+    while i < desde + 3 && es_digito(en(s, i)) {
+        n = n * 10 + (s[i] - '0').to_u64()
+        i += 1
+    }
+    if i == desde { return .None }
+    espacios(s, mut i)
+    let l = letra_suelta(s, mut i)
+    espacios(s, mut i)
+    let bis = empieza(s, i, "BIS")
+    if bis { i += 3 }
+    espacios(s, mut i)
+    let m = letra_suelta(s, mut i)
+    espacios(s, mut i)
+    let neg = punto_cardinal(s, mut i)
+    // Una "S" o "E" en el lugar de la letra es el punto cardinal.
+    if l == 'S' || l == 'E' {
+        if neg == 0 { neg = l }
+        l = 0
+    }
+    if m == 'S' || m == 'E' {
+        if neg == 0 { neg = m }
+        m = 0
+    }
+    // la letra y el bis van en medio de dos números
+    let v = n.to_f64()
+    v += if l == 0 { 0.0 } else { (l - 'A' + 1).to_f64() * 0.07 }
+    v += if bis { 0.035 } else { 0.0 }
+    v += if m == 0 { 0.0 } else { (m - 'A' + 1).to_f64() * 0.004 }
+    .Some(Leido { n: Numero { v, neg }, fin: i })
+}
+
+@derive(Copy)
+priv struct Via {
+    eje: Eje
+    n: Numero
+    fin: u64
+}
+
+// La vía escrita a partir de `desde`: "CALLE 80 ...".
+priv fn via(s: [u8], desde: u64) -> Option<Via> {
+    for t in TIPOS {
+        if !empieza(s, desde, t.nombre) { continue }
+        let i = desde + t.nombre.len()
+        espacios(s, mut i)
+        if numero(s, i) is .Some(q) { return .Some(Via { eje: t.eje, n: q.n, fin: q.fin }) }
+    }
+    .None
+}
+
+// Cuánto ocupa el "con", "x", "y", "esquina" o "*" que une dos vías.
+priv fn union_de_vias(s: [u8], desde: u64) -> u64 {
+    for u in ["CON", "X", "Y", "ESQUINA", "*"] {
+        if empieza(s, desde, u) && en(s, desde + u.len()) == ' ' { return u.len() + 1 }
+    }
+    0
+}
+
+// Hacia el sur las calles (y hacia el este las carreras) se cuentan al revés.
+priv fn posicion(n: Numero, neg: bool) -> f64 {
+    if neg { 1.0 - n.v } else { n.v }
+}
+
+priv fn cardinal(eje: Eje) -> u8 { match eje { .Calle => 'S', .Carrera => 'E' } }
+
+// La placa: "-62" y quizá su punto cardinal.
+priv fn placa(s: [u8], desde: u64) -> (Option<u64>, u8) {
+    let i = desde
+    while en(s, i) == ' ' || en(s, i) == '-' { i += 1 }
+    let ini = i
+    let m: u64 = 0
+    while i < ini + 3 && es_digito(en(s, i)) {
+        m = m * 10 + (s[i] - '0').to_u64()
+        i += 1
+    }
+    if i == ini { return (.None, 0) }
+    espacios(s, mut i)
+    (.Some(m), punto_cardinal(s, mut i))
+}
+
+priv fn cruce(a: Via, b: Numero, m: Option<u64>, punto: u8) -> Direccion {
+    let sur = a.n.neg == 'S' || b.neg == 'S' || punto == 'S'
+    let este = a.n.neg == 'E' || b.neg == 'E' || punto == 'E'
+    let (calle, carrera): (Numero, Numero) = if a.eje == .Calle { (a.n, b) } else { (b, a.n) }
+    .Cruce(Sitio { via: a.eje, c: posicion(calle, sur), k: posicion(carrera, este), m, sur, este })
+}
+
+// Dos vías paralelas no se cruzan.
+priv fn con_otra(a: Via, c: Via) -> Option<Direccion> {
+    if c.eje == a.eje { return .None }
+    .Some(cruce(a, c.n, .None, 0))
+}
+
+// Lo que sigue a la primera vía: otra vía ("con la 30") o la placa ("# 40-62").
+priv fn completar(s: [u8], a: Via) -> Option<Direccion> {
+    let i = a.fin
+    espacios(s, mut i)
+    let union = union_de_vias(s, i)
+    let j = i + union
+    espacios(s, mut j)
+    if union > 0 || via(s, i).is_some() {
+        if via(s, j) is .Some(c) { return con_otra(a, c) }
+    }
+    while en(s, i) == '#' || en(s, i) == ' ' || en(s, i) == '-' { i += 1 }
+    let .Some(q) = numero(s, i) else {
+        return .Some(.Via { eje: a.eje, v: posicion(a.n, a.n.neg == cardinal(a.eje)) })
+    }
+    let (m, punto) = placa(s, q.fin)
+    .Some(cruce(a, q.n, m, punto))
+}
+
+/// Entiende una dirección escrita. `.None` si no comienza por una vía o cruza dos vías paralelas.
+pub fn lee(t: str) -> Option<Direccion> {
+    let s = separar(con_numeros(normalizar(t)))
+    let .Some(a) = via(s, 0) else { return .None }
+    completar(s, a)
+}
+
+// ---------- ubicar ----------
+
+/// Los cruces reales de la ciudad, por su numeración. Cuatro valores por cruce: calle, carrera, x, z.
+pub struct Direcciones {
+    priv d: Vec<f64>
+    priv celdas: Map<i64, Vec<u64>>
+}
+
+// Celdas de 2×2 en la numeración.
+priv fn celda(v: f64) -> i64 { std.num.clamp(std.f64.floor(v / 2.0).to_i64(), -1000000000i64, 1000000000i64) }
+
+priv fn llave(a: i64, b: i64) -> i64 { a * 1000 + b }
+
+pub fn Direcciones.crea(move d: Vec<f64>) -> Direcciones {
+    let celdas: Map<i64, Vec<u64>> = Map.new()
+    for i in 0..d.len() / 4 {
+        // una fila absurda no entra al índice (y así las llaves no se desbordan)
+        let sana = d.view_of()[4 * i..4 * i + 4].all { v => std.f64.abs(v) < 1000000.0 }
+        if sana { celdas.push_entry(llave(celda(d[4 * i]), celda(d[4 * i + 1])), i) }
+    }
+    Direcciones { d, celdas }
+}
+
+/// Lee `direcciones.json`: un solo arreglo de enteros en milésimas.
+pub fn Direcciones.de_json(json: [u8]) -> Direcciones fails { red.Malo } {
+    leer_milesimas(json) catch {
+        std.json.Bad { .. } => fail red.Malo { que: "direcciones.json está dañado" }
+    }
+}
+
+priv fn leer_milesimas(json: [u8]) -> Direcciones fails { std.json.Bad } {
+    let d = Vec.with_capacity<f64>(json.len() / 5)
+    let it = std.json.Cursor.new(json)
+    while it.next_elem()? is .Some(v) { d.push(v.as_f64()? / 1000.0) }
+    Direcciones.crea(move d)
+}
+
+/// Un cruce conocido visto desde el pedido: distancia² y diferencias en la numeración, y dónde queda.
+@derive(Copy)
+priv struct Vecino {
+    d2: f64
+    dc: f64
+    dk: f64
+    x: f64
+    z: f64
+}
+
+priv fn Direcciones.alrededor(dd: Direcciones, c: f64, k: f64) -> Vec<Vecino> {
+    let a = celda(c)
+    let b = celda(k)
+    let l: Vec<Vecino> = []
+    for r in 1..5i64 {
+        l.clear()
+        for i in -r..=r {
+            for j in -r..=r {
+                let .Some(puntos) = dd.celdas.get_view(llave(a + i, b + j)) else { continue }
+                for o in puntos {
+                    let dc = dd.d[4 * o] - c
+                    let dk = dd.d[4 * o + 1] - k
+                    l.push(Vecino { d2: dc * dc + dk * dk, dc, dk, x: dd.d[4 * o + 2], z: dd.d[4 * o + 3] })
+                }
+            }
+        }
+        if l.len() >= 8 { break }
+    }
+    l
+}
+
+// `Math.hypot` de V8 redondea distinto que el de C: se calca para decidir igual en los bordes.
+@inline
+priv fn hipot(a: f64, b: f64) -> f64 {
+    let x = std.f64.abs(a)
+    let y = std.f64.abs(b)
+    let mayor = if x > y { x } else { y }
+    if mayor == 0.0 { return 0.0 }
+    let suma = 0.0
+    let sobra = 0.0
+    for v in [x, y] {
+        let n = v / mayor
+        let sumando = n * n - sobra
+        let total = suma + sumando
+        sobra = total - suma - sumando
+        suma = total
+    }
+    std.f64.sqrt(suma) * mayor
+}
+
+priv fn mediana(mut v: Vec<f64>) -> f64 {
+    std.slice.sort_f64(mut v)
+    v[v.len() / 2]
+}
+
+/// Un plano local: posición = a[0] + a[1]·Δcalle + a[2]·Δcarrera.
+priv fn resolver(m: [f64; 9], b: [f64; 3]) -> [f64; 3] {
+    let a = m
+    let t = b
+    for i in 0..3u64 {
+        for j in i + 1..3 {
+            let g = a[j * 3 + i] / a[i * 4]
+            for c in i..3 { a[j * 3 + c] -= g * a[i * 3 + c] }
+            t[j] -= g * t[i]
+        }
+    }
+    let r: [f64; 3] = [0.0, 0.0, 0.0]
+    loop (n: u64 = 3) {
+        if n == 0 { break }
+        let i = n - 1
+        let v = t[i]
+        for j in i + 1..3 { v -= a[i * 3 + j] * r[j] }
+        r[i] = v / a[i * 4]
+        continue(i)
+    }
+    r
+}
+
+@derive(Copy)
+priv struct Plano {
+    x: [f64; 3]
+    z: [f64; 3]
+}
+
+// Mínimos cuadrados con pesos que se van corrigiendo, para que un cruce raro no tuerza el plano.
+priv fn ajustar(l: [Vecino]) -> Plano {
+    let cuantos = std.num.min(l.len(), 9u64)
+    let xs = Vec.with_capacity<f64>(cuantos)
+    let zs = Vec.with_capacity<f64>(cuantos)
+    for i in 0..cuantos { xs.push(l[i].x); zs.push(l[i].z) }
+    let mx = mediana(mut xs)
+    let mz = mediana(mut zs)
+    let w = Vec.with_capacity<f64>(l.len())
+    for o in l { w.push(1.0 / (o.d2 + 0.015) * if hipot(o.x - mx, o.z - mz) < 0.9 { 1.0 } else { 0.0001 }) }
+    let f = Plano { x: [0.0, 0.0, 0.0], z: [0.0, 0.0, 0.0] }
+    for _ in 0..6 {
+        let m: [f64; 9] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        let x: [f64; 3] = [0.0, 0.0, 0.0]
+        let z: [f64; 3] = [0.0, 0.0, 0.0]
+        let s = 0.0
+        for i in 0..l.len() {
+            let u: [f64; 3] = [1.0, l[i].dc, l[i].dk]
+            s += w[i]
+            for a in 0..3u64 {
+                for b in 0..3u64 { m[a * 3 + b] += w[i] * u[a] * u[b] }
+                x[a] += w[i] * l[i].x * u[a]
+                z[a] += w[i] * l[i].z * u[a]
+            }
+        }
+        m[4] += s * 0.02
+        m[8] += s * 0.02
+        f = Plano { x: resolver(m, x), z: resolver(m, z) }
+        for i in 0..l.len() {
+            let o = l[i]
+            let e = hipot(f.x[0] + f.x[1] * o.dc + f.x[2] * o.dk - o.x, f.z[0] + f.z[1] * o.dc + f.z[2] * o.dk - o.z)
+            let r = e / 0.05
+            w[i] = 1.0 / (o.d2 + 0.015) / (1.0 + r * r)
+        }
+    }
+    f
+}
+
+/// Sitio en el mapa de un cruce, o `.None` si no hay cruces parecidos de dónde calcularlo.
+pub fn Direcciones.ubica(dd: Direcciones, q: Sitio) -> Option<Ubicada> {
+    let l = dd.alrededor(q.c, q.k)
+    if l.len() < 4 { return .None }
+    l.sort_by { a, b => if a.d2 < b.d2 { Ordering.Less } else if a.d2 > b.d2 { Ordering.Greater } else { Ordering.Equal } }
+    let mismos: u64 = 0
+    while mismos < l.len() && l[mismos].d2 < 0.00002 { mismos += 1 }
+    let cercanos: view [Vecino] = l.view_of()[0..std.num.min(l.len(), 26u64)]
+    let f = ajustar(cercanos)
+    let x = f.x[0]
+    let z = f.z[0]
+    let exacta = false
+    if mismos > 0 {
+        let mejor = l[0]
+        let d = 9.0
+        for i in 0..mismos {
+            let g = hipot(l[i].x - x, l[i].z - z)
+            if g < d { d = g; mejor = l[i] }
+        }
+        if d < 0.35 {
+            x = mejor.x
+            z = mejor.z
+            exacta = true
+        }
+    }
+    // la placa corre los metros sobre la vía, hacia donde crece la numeración que la cruza
+    let metros = q.m ?? 0
+    if metros > 0 {
+        let (i, al_reves): (u64, bool) = match q.via { .Calle => (2, q.este), .Carrera => (1, q.sur) }
+        let gx = f.x[i]
+        let gz = f.z[i]
+        let largo = hipot(gx, gz)
+        if largo > 0.005 {
+            let s = (if al_reves { -1.0 } else { 1.0 }) * std.num.min(metros, 100u64).to_f64() / 1000.0 / largo
+            x += gx * s
+            z += gz * s
+        }
+    }
+    .Some(Ubicada { p: red.Xz { x, z }, exacta, d: std.f64.sqrt(l[0].d2) })
+}
+
+/// Lee y ubica de una vez.
+pub fn Direcciones.busca(dd: Direcciones, t: str) -> Option<Ubicada> {
+    match lee(t) {
+        .Some(.Cruce(q)) => dd.ubica(q)
+        _ => .None
+    }
+}

@@ -8,7 +8,8 @@ No es una app oficial del Distrito ni de TransMilenio. Los tiempos salen del hor
 
 ## Cómo está hecha
 
-- `motor/`: el motor en Rust. Busca rutas y decide, con el GPS, si vas a pie, esperando, a bordo o si ya toca bajarse.
+- `blood/`: el motor en [Blood](https://github.com/anomalyco/blood) 0.0.26. Rutas, buses en vivo, viaje, Ojo, semáforos, direcciones y novedades. En Android sale como `libsangre.so` y dentro del mapa como `cerebro.wasm`. `blood/jni` es de Anomaly (MIT).
+- `motor/`: el motor de respaldo, en Rust. Busca rutas y decide, con el GPS, si vas a pie, esperando, a bordo o si ya toca bajarse.
 - `app/`: la app. La parte de Android está en Java y el mapa vive en `app/src/main/assets/web`.
 - `.github/workflows/app.yml`: prueba el motor, compila y saca la versión.
 

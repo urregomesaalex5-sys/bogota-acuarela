@@ -30,6 +30,9 @@ public class Actualizador extends BroadcastReceiver {
 
     static String version(Context c) { try { return c.getPackageManager().getPackageInfo(c.getPackageName(), 0).versionName; } catch (PackageManager.NameNotFoundException e) { return "?"; } }
 
+    /** Cuándo se instaló esta versión. */
+    static long instalada(Context c) { try { return c.getPackageManager().getPackageInfo(c.getPackageName(), 0).lastUpdateTime; } catch (PackageManager.NameNotFoundException e) { return 0; } }
+
     /** Compara 1.10 con 1.9 número por número. */
     static boolean mayor(String a, String b) {
         String[] x = a.split("\\."), y = b.split("\\.");

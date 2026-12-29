@@ -1,0 +1,470 @@
+// Del texto a vías: "la Calle 80 con Cra. 7" son dos menciones con sus claves.
+// Clave numérica: C|D|K|T, número, letra, `~` y letra si es Bis, `s` (sur) o `e` (este). Con nombre: "@boyaca".
+namespace novedades
+
+pub struct PatVias {
+    numero: Re
+    bis: Re
+    sur: Re
+    este: Re
+    letra_suelta: Re
+    tipo: Re
+    ordinal: Re
+    plural: Re
+    avenida: Re
+    nqs: Re
+    no_es_via: Re
+    sueltos: Vec<Re>
+    septima: Re
+}
+
+// Los nombres que se reconocen sin "Av." delante, en el orden en que se buscan.
+priv const SUELTOS: [str; 9] = ["nqs", "autopista norte", "autopista sur", "caracas", "boyaca", "autopista llano", "americas", "circunvalar", "dorado"]
+
+pub fn PatVias.new() -> PatVias fails { regex.Refused } {
+    let sueltos: Vec<Re> = []
+    for p in [r"(?-u:\b)n\.?q\.?s(?-u:\b)", r"(?-u:\b)autonorte(?-u:\b)", r"(?-u:\b)autosur(?-u:\b)", r"(?-u:\b)(?:la|troncal|x) caracas(?-u:\b)", r"(?-u:\b)(?:la|x) boyaca(?-u:\b)", r"(?-u:\b)via al llano(?-u:\b)", r"(?-u:\b)las americas(?-u:\b)", r"(?-u:\b)(?:la |x )circunvalar(?-u:\b)", r"(?-u:\b)(?:calle|cll?) del dorado(?-u:\b)"] {
+        sueltos.push(re(p)?)
+    }
+    PatVias {
+        numero: re(r"(?i)^\s*(?:n[o°º]?\.?\s*)?([0-9]{1,3})(?![0-9])(?:\s?\.?[ªº°])?")?,
+        bis: re(r"(?i)^\s*bis(?![a-z]{2})")?,
+        sur: re(r"(?i)^\s*(sur|S)(?![A-Za-z])(?!\s*(?:[-–—→]|a)\s*(?:norte|N(?-u:\b)))")?,
+        este: re(r"(?i)^\s*(este|E)(?![A-Za-z])(?!\s*[-–—→])")?,
+        letra_suelta: re(r"^ ([A-DF-NP-RT-WZ])(?![A-Za-z0-9.])(?!\s+(?:la|las|los|LA|LAS|LOS)(?-u:\b))")?,
+        tipo: re(r"(?<![a-z0-9])(?:(av(?:enida|da)?\.?)\s*)?(calles?|carreras?|cll?\.?|cra\.?s?|crr\.?|cr\.?|kra?\.?|diagonal|diag\.?|dg\.?|transversal|transv\.?|tv\.?|tr\.?|ac|ak)(?![a-z])\s*")?,
+        ordinal: re(r"^(?:la\s+)?([a-z]+)")?,
+        plural: re(r"^\s*(?:,|y|e|a)\s+(?=[0-9])")?,
+        avenida: re(r"(?<![a-z0-9])(av(?:enida|da)?\.?|autop(?:ista|\.)?|troncal)\s+")?,
+        nqs: re(r"(?-u:\b)n\.?q\.?s(?-u:\b)")?,
+        no_es_via: re(r"^\s*(de|h|hs)(?-u:\b)")?,
+        sueltos: move sueltos,
+        septima: re(r"(?-u:\b)la (septima|decima)(?-u:\b)")?,
+    }
+}
+
+@derive(Show)
+pub struct Mencion {
+    pub ini: u64
+    pub fin: u64
+    pub claves: Vec<str>
+    pub etiqueta: str
+    pub plural: bool
+    pub de_plural: bool
+}
+
+priv fn mencion(ini: u64, fin: u64, move claves: Vec<str>, move etiqueta: str) -> Mencion {
+    Mencion { ini, fin, claves, etiqueta, plural: false, de_plural: false }
+}
+
+/// Cómo se llaman las vías con nombre: su etiqueta y cuáles trae el índice de cruces.
+pub struct Nombres {
+    pub etiquetas: Map<str, str>
+    pub indice: Set<str>
+}
+
+priv struct Par {
+    a: str
+    b: str
+}
+
+priv const ETIQUETAS: [Par; 18] = [
+    Par { a: "caracas", b: "Av. Caracas" }, Par { a: "nqs", b: "NQS" }, Par { a: "autopista norte", b: "Autopista Norte" },
+    Par { a: "autopista sur", b: "Autopista Sur" }, Par { a: "autopista medellin", b: "Autopista Medellín" }, Par { a: "autopista llano", b: "Autopista al Llano" },
+    Par { a: "boyaca", b: "Av. Boyacá" }, Par { a: "cali", b: "Av. Ciudad de Cali" }, Par { a: "68", b: "Av. 68" },
+    Par { a: "dorado", b: "Av. El Dorado" }, Par { a: "primero mayo", b: "Av. Primero de Mayo" }, Par { a: "centenario", b: "Av. Centenario" },
+    Par { a: "jimenez", b: "Av. Jiménez" }, Par { a: "esperanza", b: "Av. La Esperanza" }, Par { a: "suba", b: "Av. Suba" },
+    Par { a: "americas", b: "Av. de las Américas" }, Par { a: "villavicencio", b: "Av. Villavicencio" }, Par { a: "circunvalar", b: "Av. Circunvalar" }]
+
+priv const ETIQUETAS_MAS: [Par; 2] = [Par { a: "jose celestino mutis", b: "Av. José Celestino Mutis" }, Par { a: "chile", b: "Av. Chile" }]
+
+pub fn Nombres.new() -> Nombres {
+    let etiquetas: Map<str, str> = Map.new()
+    for p in ETIQUETAS { etiquetas.insert(p.a.clone(), p.b.clone()) }
+    for p in ETIQUETAS_MAS { etiquetas.insert(p.a.clone(), p.b.clone()) }
+    Nombres { etiquetas, indice: Set.new() }
+}
+
+priv fn equivalentes(slug: str) -> Vec<str> {
+    match slug {
+        "caracas" => ["K14"].to_vec()
+        "nqs" => ["K30"].to_vec()
+        "autopista norte" => ["K45", "K20"].to_vec()
+        "boyaca" => ["K72"].to_vec()
+        "cali" => ["K86"].to_vec()
+        "68" => ["K68"].to_vec()
+        "dorado" => ["C26"].to_vec()
+        "medellin" => ["C80"].to_vec()
+        "primero mayo" => ["C22s"].to_vec()
+        "centenario" => ["C13"].to_vec()
+        "jimenez" => ["C13"].to_vec()
+        "esperanza" => ["C24"].to_vec()
+        "chile" => ["C72"].to_vec()
+        "jose celestino mutis" => ["C63"].to_vec()
+        "pablo vi" => ["C53"].to_vec()
+        "callejas" => ["C127"].to_vec()
+        "pepe sierra" => ["C116"].to_vec()
+        "circunvalar" => ["K1"].to_vec()
+        _ => []
+    }
+}
+
+priv fn sinonimo(s: str) -> str {
+    match s {
+        "eldorado" => "dorado"
+        "quito" => "nqs"
+        "autopista bogota medellin" => "autopista medellin"
+        "autosur" => "autopista sur"
+        "autonorte" | "paseo libertadores" => "autopista norte"
+        "1 mayo" | "1ro mayo" | "1ero mayo" | "1a mayo" | "1era mayo" | "1ra mayo" | "primera mayo" | "primer mayo" => "primero mayo"
+        "colon" | "jimenez quesada" => "jimenez"
+        "congreso eucaristico" => "68"
+        "alfredo d bateman" => "suba"
+        "llano" => "autopista llano"
+        _ => s
+    }.clone()
+}
+
+priv fn es_vacia(w: str) -> bool {
+    match w {
+        "de" | "del" | "la" | "el" | "las" | "los" | "ciudad" | "avenida" | "av" | "transversal" | "al" | "san" => true
+        _ => false
+    }
+}
+
+/// El nombre de una vía reducido a lo que la distingue: "Avenida El Dorado" es "dorado".
+pub fn PatVias.slug(p: PatVias, nombre: str) -> str {
+    let s = p.nqs.cambiar(bajo(nombre), "nqs", false)
+    let o: str = ""
+    let palabra = std.bytes.Bytes.new()
+    for i in 0..=s.len() {
+        let c = if i < s.len() { s.byte(i) } else { ' ' }
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+            palabra.push_byte(c)
+        } else if palabra.len() > 0 {
+            let w = std.text.from_utf8_lossy(palabra.view_of())
+            if !es_vacia(w) {
+                if !o.is_empty() { o.push(" ") }
+                o.push(w)
+            }
+            palabra.clear()
+        }
+    }
+    sinonimo(o)
+}
+
+priv fn es_alfanumerico(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') }
+
+/// Partes de una clave numérica: tipo, número, letras, Bis, sur y este.
+pub struct Clave {
+    pub tipo: u8
+    pub numero: str
+    pub letras: str
+    pub bis: Option<str>
+    pub sur: bool
+    pub este: bool
+}
+
+pub fn partir_clave(k: str) -> Option<Clave> {
+    if k.is_empty() { return .None }
+    let tipo = k.byte(0)
+    if tipo != 'C' && tipo != 'D' && tipo != 'K' && tipo != 'T' { return .None }
+    let i: u64 = 1
+    while i < k.len() && k.byte(i) >= '0' && k.byte(i) <= '9' { i += 1 }
+    if i == 1 { return .None }
+    let a = i
+    while i < k.len() && k.byte(i) >= 'A' && k.byte(i) <= 'Z' { i += 1 }
+    let b = i
+    let bis: Option<str> = .None
+    if i < k.len() && k.byte(i) == '~' {
+        i += 1
+        let c = i
+        while i < k.len() && k.byte(i) >= 'A' && k.byte(i) <= 'Z' { i += 1 }
+        bis = .Some(k[c..i].clone())
+    }
+    let sur = false
+    let este = false
+    while i < k.len() {
+        let c = k.byte(i)
+        if c == 's' { sur = true } else if c == 'e' { este = true } else { return .None }
+        i += 1
+    }
+    .Some(Clave { tipo, numero: k[1..a].clone(), letras: k[a..b].clone(), bis, sur, este })
+}
+
+pub fn Nombres.etiqueta(n: Nombres, k: str) -> str {
+    if k.starts_with("@") {
+        let slug = k[1..k.len()].clone()
+        if n.etiquetas.get_view(slug) is .Some(e) { return e.to_owned() }
+        let o: str = "Av. "
+        o.push(std.text.join(slug.split(" ").map { w => mayus(w) }, " "))
+        return o
+    }
+    let .Some(c) = partir_clave(k) else { return k.clone() }
+    let o: str = match c.tipo {
+        'C' => "Calle "
+        'D' => "Diagonal "
+        'T' => "Transversal "
+        _ => "Carrera "
+    }.clone()
+    o.push(c.numero)
+    o.push(c.letras)
+    if c.bis is .Some(l) {
+        o.push(" Bis")
+        if !l.is_empty() {
+            o.push(" ")
+            o.push(l)
+        }
+    }
+    if c.sur { o.push(" Sur") }
+    if c.este { o.push(" Este") }
+    o
+}
+
+priv struct Numero {
+    cola: str
+    fin: u64
+}
+
+// Una letra pegada al número ("72A") o separada ("72 A"); avanza `j` si la toma.
+priv fn PatVias.letra(p: PatVias, o: str, mut j: u64, fam: u8) -> str {
+    if j >= o.len() { return "" }
+    let c = o.byte(j)
+    if es_letra(c) {
+        let sola = j + 1 >= o.len() || !es_alfanumerico(o.byte(j + 1))
+        let antes_de_bis = j + 4 <= o.len() && (o.byte(j + 1) | 32) == 'b' && (o.byte(j + 2) | 32) == 'i' && (o.byte(j + 3) | 32) == 's'
+        if (sola || antes_de_bis) && !((c == 's' || c == 'S') && fam != 'K' && fam != 'T') {
+            let l = std.text.from_scalar(if c >= 'a' { c - 32 } else { c }.to_u32())
+            j += 1
+            return l
+        }
+    }
+    if p.letra_suelta.primero(cola(o, j)) is .Some(q) {
+        let l = q.grupo(cola(o, j), 1)
+        j += 2
+        return l
+    }
+    ""
+}
+
+priv fn es_letra(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+
+// Número, letra, Bis y punto cardinal que siguen al tipo de vía.
+priv fn PatVias.leer_numero(p: PatVias, o: str, i: u64, fam: u8) -> Option<Numero> {
+    let resto = cola(o, i)
+    let .Some(m) = p.numero.primero(resto) else { return .None }
+    let leido: Option<u64> = try std.num.parse_u64(m.grupo(resto, 1))
+    let n = leido?
+    if n == 0 || n > 260 { return .None }
+    let j = i + m.fin
+    let cola_clave: str = "$n"
+    cola_clave.push(p.letra(o, mut j, fam))
+    if p.bis.primero(cola(o, j)) is .Some(b) {
+        j += b.fin
+        cola_clave.push("~")
+        cola_clave.push(p.letra(o, mut j, fam))
+    }
+    let sur = false
+    let este = false
+    let r = cola(o, j)
+    if p.sur.primero(r) is .Some(s) {
+        let que = s.grupo(r, 1)
+        if que.len() > 1 || que == "S" {
+            j += s.fin
+            sur = true
+        }
+    }
+    let r2 = cola(o, j)
+    if p.este.primero(r2) is .Some(e) {
+        let que = e.grupo(r2, 1)
+        if que.len() > 1 || (que == "E" && (fam == 'K' || fam == 'T')) {
+            j += e.fin
+            este = true
+        }
+    }
+    if fam == 'K' || fam == 'T' {
+        if este { cola_clave.push("e") }
+    } else if sur {
+        cola_clave.push("s")
+    }
+    .Some(Numero { cola: cola_clave, fin: j })
+}
+
+priv fn familia(tipo: str) -> u8 {
+    if tipo.starts_with("cal") || tipo.starts_with("cll") || tipo.starts_with("cl") || tipo.starts_with("ac") {
+        'C'
+    } else if tipo.starts_with("d") {
+        'D'
+    } else if tipo.starts_with("t") {
+        'T'
+    } else {
+        'K'
+    }
+}
+
+priv fn ordinal(w: str) -> u64 {
+    match w {
+        "primera" => 1
+        "tercera" => 3
+        "cuarta" => 4
+        "quinta" => 5
+        "sexta" => 6
+        "septima" => 7
+        "octava" => 8
+        "novena" => 9
+        "decima" => 10
+        "once" => 11
+        "trece" => 13
+        "quince" => 15
+        _ => 0
+    }
+}
+
+priv fn clave(fam: u8, cola_clave: str) -> str {
+    let o: str = std.text.from_scalar(fam.to_u32())
+    o.push(cola_clave)
+    o
+}
+
+priv fn libre(r: [Mencion], a: u64, b: u64) -> bool {
+    for x in r {
+        if a < x.fin && b > x.ini { return false }
+    }
+    true
+}
+
+// "Calle 80", "cras 103 y 128", "la 7" tras el tipo de vía.
+priv fn PatVias.numericas(p: PatVias, n: Nombres, o: str, t: str, mut r: Vec<Mencion>) {
+    let tb = hay(t)
+    let at: u64 = 0
+    while p.tipo.en(tb.view_of(), at) is .Some(m) {
+        at = m.fin
+        let tipo = m.grupo(t, 2)
+        let fam = familia(tipo)
+        let i = m.fin
+        let q: Option<Numero> = p.leer_numero(o, i, fam)
+        if q.is_none() {
+            let resto = cola(t, i)
+            if p.ordinal.primero(resto) is .Some(w) {
+                let v = ordinal(w.grupo(resto, 1))
+                if v > 0 { q = .Some(Numero { cola: "$v", fin: i + w.fin }) }
+            }
+        }
+        let .Some(q) = q else { continue }
+        let plural = tipo.ends_with("s") && tipo.len() > 5
+        let fin = q.fin
+        let k = clave(fam, q.cola)
+        let av = m.hay_grupo(1) || tipo == "ac" || tipo == "ak"
+        let etiqueta: str = if av { "Av. " } else { "" }.clone()
+        etiqueta.push(n.etiqueta(k))
+        r.push(Mencion { ini: m.ini, fin, claves: [k], etiqueta, plural, de_plural: false })
+        if plural {
+            // "carreras 103 y 128"
+            while p.plural.primero(cola(t, fin)) is .Some(sig) {
+                let desde = fin + sig.fin
+                let .Some(w) = p.leer_numero(o, desde, fam) else { break }
+                let k2 = clave(fam, w.cola)
+                let et = n.etiqueta(k2)
+                r.push(Mencion { ini: desde, fin: w.fin, claves: [k2], etiqueta: et, plural: false, de_plural: true })
+                fin = w.fin
+            }
+        }
+        at = fin
+    }
+}
+
+priv fn Nombres.nombrada(n: Nombres, mut r: Vec<Mencion>, a: u64, b: u64, slug: str) {
+    if !libre(r, a, b) { return }
+    let propia: str = "@"
+    propia.push(slug)
+    let etiqueta = n.etiqueta(propia)
+    let claves: Vec<str> = [propia]
+    for k in equivalentes(slug) { claves.push(k.clone()) }
+    r.push(mencion(a, b, move claves, move etiqueta))
+}
+
+priv struct Palabra {
+    w: str
+    fin: u64
+}
+
+// Hasta 7 palabras seguidas (solo separadas por espacios o puntos) desde `i`.
+priv fn palabras_de(t: str, i: u64) -> Vec<Palabra> {
+    let o: Vec<Palabra> = []
+    let j = i
+    while o.len() < 7 {
+        let k = j
+        while k < t.len() && !es_alfanumerico(t.byte(k)) { k += 1 }
+        if k >= t.len() { break }
+        let hueco = trozo(t, j, k)
+        let limpio_el_hueco = true
+        for ch in hueco.chars() {
+            let c: u32 = ch
+            if !es_espacio(c) && c != '.' { limpio_el_hueco = false }
+        }
+        if !limpio_el_hueco { break }
+        let f = k
+        while f < t.len() && es_alfanumerico(t.byte(f)) { f += 1 }
+        let w = t[k..f].clone()
+        if f < t.len() && t.byte(f) == '.' { f += 1 }
+        o.push(Palabra { w, fin: f })
+        j = f
+    }
+    o
+}
+
+// Con "Av." o "Autopista" delante: el nombre más largo que exista.
+priv fn PatVias.con_prefijo(p: PatVias, n: Nombres, o: str, t: str, mut r: Vec<Mencion>) {
+    for m in p.avenida.todos(t) {
+        let i = m.fin
+        let auto = m.grupo(t, 1).starts_with("autop")
+        let w = palabras_de(t, i)
+        let ok = false
+        let c = w.len()
+        while c > 0 && !ok {
+            let frase: str = if auto { "autopista " } else { "" }.clone()
+            for z in 0..c {
+                if z > 0 { frase.push(" ") }
+                frase.push(w[z].w)
+            }
+            let s = p.slug(frase)
+            if !s.is_empty() && (n.etiquetas.contains(s) || n.indice.contains(s)) {
+                n.nombrada(mut r, m.ini, w[c - 1].fin, s)
+                ok = true
+            }
+            c -= 1
+        }
+        if ok || auto { continue }
+        // "Av. 68", "Avenida 19", "la Avenida Séptima"
+        let q = p.leer_numero(o, i, 'K')
+        let v = if w.len() > 0 { ordinal(w[0].w) } else { 0 }
+        if v > 0 {
+            if libre(r, m.ini, w[0].fin) { r.push(mencion(m.ini, w[0].fin, ["K$v", "C$v"], "Av. $v")) }
+        } else if q is .Some(num) {
+            if libre(r, m.ini, num.fin) && !p.no_es_via.es(cola(t, num.fin)) {
+                let k = num.cola
+                r.push(mencion(m.ini, num.fin, ["K$k", "C$k"], "Av. $k"))
+            }
+        }
+    }
+}
+
+/// Todas las vías que nombra un texto, en el orden en que aparecen. Las posiciones son bytes de `llano(texto)`.
+pub fn PatVias.menciones(p: PatVias, n: Nombres, texto: str) -> Vec<Mencion> {
+    let o = llano(texto)
+    let t = std.text.ascii_lower_str(o)
+    let r: Vec<Mencion> = []
+    p.numericas(n, o, t, mut r)
+    p.con_prefijo(n, o, t, mut r)
+    for i in 0..p.sueltos.len() {
+        for m in p.sueltos[i].todos(t) { n.nombrada(mut r, m.ini, m.fin, SUELTOS[i]) }
+    }
+    for m in p.septima.todos(t) {
+        if libre(r, m.ini, m.fin) {
+            let v = ordinal(m.grupo(t, 1))
+            r.push(mencion(m.ini, m.fin, ["K$v"], "Carrera $v"))
+        }
+    }
+    r.sort_by { a, b => a.ini.cmp(b.ini) }
+    r
+}

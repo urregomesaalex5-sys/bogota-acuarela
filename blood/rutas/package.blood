@@ -1,0 +1,7 @@
+/// Buscador de rutas: RAPTOR sobre los viajes del horario, 300 viajes simulados por opción, ruta pedida y punto de encuentro.
+Package {
+    name: "rutas"
+    caps: []
+    deps: [Dep { name: "red" }]
+    test_caps: [.Fs, .Clock, .Env]
+}

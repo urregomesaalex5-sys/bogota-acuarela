@@ -1,0 +1,239 @@
+namespace viaje
+
+priv fn ruta(variable: str, defecto: str) -> str needs { std.sys.Env } {
+    std.sys.Env.var(variable) ?? defecto.clone()
+}
+
+priv fn la_red() -> red.Red needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, red.Malo } {
+    let web = ruta("BOGOTA_WEB", "../app/src/main/assets/web")
+    red.Red.lee(std.sys.Fs.read("$web/red.json")?, std.sys.Fs.read("$web/red.bin")?)?
+}
+
+// ---------- las trazas del motor original ----------
+
+@derive(Copy)
+priv struct Cotejo {
+    pasos: u64
+    nuevos: u64
+    peor: f64
+    fallos: u64
+}
+
+/// Un número de la traza: JSON no tiene NaN ni infinitos, así que vienen como texto.
+priv fn suelto(c: std.json.Cursor) -> f64 fails { std.json.Bad } {
+    if c.kind()? != .Str { return c.as_f64()? }
+    let t = c.as_str()?
+    if t == "NaN" { return std.f64.NAN }
+    if t == "-inf" { return std.f64.NEG_INFINITY }
+    std.f64.INFINITY
+}
+
+priv fn con_punto(c: std.json.Cursor) -> bool fails { std.json.Bad } {
+    for b in c.raw()? {
+        if b == '.' || b == 'e' { return true }
+    }
+    false
+}
+
+/// Compara campo por campo: mismas claves, mismos textos y los números a menos de una millonésima.
+priv fn iguales(mut k: Cotejo, a: std.json.Cursor, b: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let tipo = a.kind()?
+    if tipo != b.kind()? { return false }
+    match tipo {
+        .Null => true
+        .Bool => a.as_bool()? == b.as_bool()?
+        .Str => a.as_str()? == b.as_str()?
+        .Number => {
+            let x = a.as_f64()?
+            let d = std.f64.abs(x - b.as_f64()?)
+            k.peor = std.f64.max(k.peor, d)
+            con_punto(a)? == con_punto(b)? && d <= 0.000001
+        }
+        .Array => {
+            let ia = a
+            let ib = b
+            loop {
+                let va = ia.next_elem()?
+                let vb = ib.next_elem()?
+                if va is .Some(x) {
+                    let .Some(y) = vb else { return false }
+                    if !iguales(mut k, x, y)? { return false }
+                } else {
+                    return vb.is_none()
+                }
+            }
+        }
+        .Object => {
+            let claves: u64 = 0
+            let ib = b
+            while ib.next_field()?.is_some() { claves += 1 }
+            let ia = a
+            while ia.next_field()? is .Some(f) {
+                let .Some(otro) = b.get_field(f.key_str()?)? else { return false }
+                if !iguales(mut k, f.value, otro)? { return false }
+                if claves == 0 { return false }
+                claves -= 1
+            }
+            claves == 0
+        }
+    }
+}
+
+priv fn anota(mut k: Cotejo, linea: u64, que: str, esperado: str, salio: str) needs { std.sys.Stdio } {
+    k.fallos += 1
+    if k.fallos <= 5 { std.sys.Stdio.eprintln("línea $linea, $que: esperaba $esperado y salió $salio") }
+}
+
+priv fn repite(mut k: Cotejo, mut s: Sesion, r: red.Red, o: std.json.Cursor, linea: u64) needs { std.sys.Stdio } fails { std.json.Bad } {
+    let op = o.field("op")?.as_str()?
+    match op {
+        "nuevo" => {
+            let plan = o.field("plan")?.as_str()?
+            let salio = s.viaje_nuevo(r, std.bytes.of_str(plan), o.field("seg")?.as_f64()?, o.field("dia")?.as_u64()?)
+            let esperado = o.field("r")?.as_str()?
+            k.nuevos += 1
+            // el texto de un JSON roto lo ponía serde_json: aquí solo tiene que fallar
+            let bien = if o.field("parsea")?.as_bool()? { salio == esperado } else { !salio.is_empty() }
+            if !bien { anota(mut k, linea, "nuevo $plan", esperado, salio) }
+        }
+        "paso" => {
+            let c = o.field("gps")?
+            let gps: Option<[f64; 4]> = .None
+            if c.kind()? != .Null {
+                gps = .Some([suelto(c.index(0)?)?, suelto(c.index(1)?)?, suelto(c.index(2)?)?, suelto(c.index(3)?)?])
+            }
+            let salio = s.viaje_paso(r, suelto(o.field("seg")?)?, gps)
+            let esperado = o.field("r")?.as_str()?
+            k.pasos += 1
+            let a = std.bytes.of_str(esperado)
+            let b = std.bytes.of_str(salio)
+            if !iguales(mut k, std.json.Cursor.new(a), std.json.Cursor.new(b))? { anota(mut k, linea, "paso", esperado, salio) }
+            let busca = o.field("busca")?
+            if busca.kind()? != .Null {
+                let .Some(q) = s.busca() else {
+                    anota(mut k, linea, "busca", "algo", "nada")
+                    return
+                }
+                if q.p != busca.index(0)?.as_u64()? || q.de != busca.index(1)?.as_u64()? || q.a != busca.index(2)?.as_u64()? {
+                    anota(mut k, linea, "busca", "otro tramo", "${q.p} ${q.de} ${q.a}")
+                }
+            } else if s.busca().is_some() {
+                anota(mut k, linea, "busca", "nada", "algo")
+            }
+        }
+        "manual" => s.viaje_manual(o.field("que")?.as_str()?, o.field("seg")?.as_f64()?)
+        "avisar" => s.viaje_avisar(o.field("n")?.as_u64()?)
+        "vivo" => {
+            let horas: Vec<f64> = []
+            let it = o.field("horas")?
+            while it.next_elem()? is .Some(h) { horas.push(suelto(h)?) }
+            s.en_vivo(o.field("seg")?.as_f64()?, move horas, o.field("activa")?.as_bool()?)
+        }
+        _ => anota(mut k, linea, "op", "conocida", op)
+    }
+}
+
+@timeout(ms: 1800000)
+test "repite las trazas del motor original" {
+    provide { std.sys.Host } {
+        let r = la_red()?
+        let gz = std.sys.Fs.read(ruta("ORO_VIAJE", "/home/claude/blood/oro/viaje/trazas.jsonl.gz"))?
+        let todo = std.compress.gzip.decompress(gz, 1 << 30)?
+        let c = std.json.Cursor.new(todo)
+        let s = Sesion.new()
+        let k = Cotejo { pasos: 0, nuevos: 0, peor: 0.0, fallos: 0 }
+        let linea: u64 = 0
+        while c.next_doc()? is .Some(o) {
+            linea += 1
+            repite(mut k, mut s, r, o, linea)?
+        }
+        std.sys.Stdio.eprintln("líneas $linea, pasos ${k.pasos}, planes ${k.nuevos}, fallos ${k.fallos}, peor diferencia ${k.peor}")
+        assert linea > 400000
+        assert k.fallos == 0
+    }
+}
+
+// ---------- entradas dañadas ----------
+
+@derive(Copy)
+priv struct Azar {
+    n: u64
+}
+
+@overflow(wrap)
+priv fn Azar.sig(mut r: Azar) -> u64 {
+    r.n ^= r.n << 13
+    r.n ^= r.n >> 7
+    r.n ^= r.n << 17
+    r.n
+}
+
+priv fn Azar.raro(mut r: Azar, normal: f64) -> f64 {
+    match r.sig() % 12 {
+        0 => std.f64.NAN
+        1 => std.f64.INFINITY
+        2 => std.f64.NEG_INFINITY
+        3 => 1.0e300
+        4 => -1.0e300
+        5 => 0.0
+        6 => -1.0
+        _ => normal + (r.sig() % 1000).to_f64() / 100.0
+    }
+}
+
+priv const PLAN: str = "{\"tramos\":[{\"p\":0,\"i\":0,\"de\":0,\"a\":5},{\"p\":1,\"i\":99999999,\"de\":1,\"a\":3}],\"destino\":{\"n\":\"B\",\"x\":1.5,\"z\":2},\"fin\":30000,\"avisar\":2}"
+
+test "planes cortados o con basura nunca tumban el programa" {
+    provide { std.sys.Host } {
+        let r = la_red()?
+        let bueno = std.bytes.of_str(PLAN)
+        let s = Sesion.new()
+        assert s.viaje_nuevo(r, bueno, 20000.0, 0) == ""
+        for k in 0..bueno.len() {
+            assert s.viaje_nuevo(r, bueno.view_of()[0..k], 20000.0, 9) != ""
+        }
+        let azar = Azar { n: 88172645463325252 }
+        for _ in 0..20000 {
+            let roto = bueno.clone()
+            for _ in 0..1 + azar.sig() % 4 {
+                let k = azar.sig() % roto.len()
+                roto[k] = (azar.sig() % 256).to_u8()
+            }
+            let _ = s.viaje_nuevo(r, roto, 20000.0, azar.sig() % 5)
+        }
+        // profundidad absurda: falla, no revienta la pila
+        let hondo = Vec.filled<u8>(100000, '[')
+        assert s.viaje_nuevo(r, hondo, 0.0, 0) != ""
+    }
+}
+
+test "lecturas, horas y botones absurdos nunca tumban el programa" {
+    provide { std.sys.Host } {
+        let r = la_red()?
+        let s = Sesion.new()
+        assert s.viaje_paso(r, 0.0, .None) == "{\"error\":\"sin viaje\"}"
+        s.viaje_manual("subi", 0.0)
+        s.viaje_avisar(3)
+        let azar = Azar { n: 2463534242 }
+        let botones = ["subi", "baje", "nosubi", "llegue", "", "ñ"]
+        let q = r.sx[r.pats[0].s[0]]
+        let z = r.sz[r.pats[0].s[0]]
+        let g = red.a_grados(red.Xz { x: q, z })
+        for k in 0..30000u64 {
+            if k % 500 == 0 { assert s.viaje_nuevo(r, std.bytes.of_str(PLAN), azar.raro(20000.0), 0) == "" }
+            let t = azar.raro(20000.0 + k.to_f64())
+            let gps: Option<[f64; 4]> = if azar.sig() % 4 == 0 { .None } else { .Some([azar.raro(g.x), azar.raro(g.z), azar.raro(10.0), azar.raro(3.0)]) }
+            let salida = std.bytes.of_str(s.viaje_paso(r, t, gps))
+            let c = std.json.Cursor.new(salida)
+            c.skip_value() catch { _ => assert false }
+            match azar.sig() % 40 {
+                0 => s.viaje_manual(botones[azar.sig() % 6], t)
+                1 => s.viaje_avisar(azar.sig())
+                2 => s.en_vivo(t, [azar.raro(t), azar.raro(t), azar.raro(t)], azar.sig() % 2 == 0)
+                _ => {}
+            }
+        }
+        s.viaje_fin()
+        assert s.busca().is_none()
+    }
+}

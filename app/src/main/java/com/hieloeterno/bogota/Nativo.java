@@ -27,6 +27,7 @@ final class Nativo {
     Nativo(MainActivity a, WebView web) { this.a = a; this.web = web; }
 
     @JavascriptInterface public boolean motorListo() { return Motor.listo(); }
+    @JavascriptInterface public String motor() { return Motor.cual(); }
     @JavascriptInterface public String opciones(String q) { return Motor.opciones(q); }
     @JavascriptInterface public String lee(String k) { return CLAVES.contains(k) ? Util.lee(a, k) : ""; }
     @JavascriptInterface public String guarda(String k, String v) { if (CLAVES.contains(k)) Util.pref(a).edit().putString(k, v).apply(); return v; }

@@ -1,0 +1,7 @@
+/// El Ojo: a qué velocidad van las calles, medida con buses reales, y los carros de las teselas de TomTom.
+Package {
+    name: "ojo"
+    caps: []
+    test_caps: [.Fs, .Clock, .Env]
+    deps: [Dep { name: "red" }]
+}

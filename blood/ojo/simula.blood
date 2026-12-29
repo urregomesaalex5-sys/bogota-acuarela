@@ -1,0 +1,121 @@
+/// Tráfico simulado: buses del horario frenados donde diga cada zona. Sirve para probar y para la
+/// demostración; la pantalla siempre lo marca como inventado.
+namespace ojo
+
+/// Una zona trancada de mentiras: radio `r`, fuerza `f`. Con `rumbo` frena solo ese sentido, y sin
+/// `tr` casi no toca los carriles de TransMilenio.
+@derive(Copy)
+pub struct Zona {
+    pub x: f64
+    pub z: f64
+    pub r: f64
+    pub f: f64
+    pub rumbo: Option<red.Xz>
+    pub tr: bool
+}
+
+@derive(Copy)
+priv struct Sim {
+    p: u64
+    i: u64
+    u: f64
+    k: f64
+}
+
+/// Cuánto se alarga a esa hora el patrón `p` según su propio horario (1 si hoy no tiene viajes).
+pub fn pulso(r: red.Red, p: u64, seg: f64) -> f64 {
+    if p >= r.pats.len() || r.dia >= r.pats[p].v.len() || r.pats[p].v[r.dia].s.len() == 0 { return 1.0 }
+    let n = r.pats[p].v[r.dia].s.len()
+    r.pats[p].v[r.dia].k[std.num.min(n - 1, r.pats[p].v[r.dia].desde(seg))]
+}
+
+/// `veces` lecturas, una cada `cada` segundos desde la hora `seg`. `azar` da números en [0, 1).
+/// `g` debe ser el grafo de `r`.
+pub fn simula(g: Grafo, r: red.Red, seg: f64, zonas: [Zona], veces: u64, cada: f64, azar: () -> f64) -> Vec<Vec<Lectura>> {
+    // Los segundos de cada parada, en f32 como los deja `nucleo.js`.
+    let a = Vec.with_capacity<Vec<f64>>(r.pats.len())
+    for p in 0..r.pats.len() {
+        let t: Vec<f64> = [0.0]
+        let s = 0.0
+        for j in 1..r.pats[p].o.len() {
+            s += (r.pats[p].o[j] - r.pats[p].o[j - 1]) * (1.0 + chico(r.extra[r.pats[p].e[j - 1]]))
+            t.push(chico(s))
+        }
+        a.push(t)
+    }
+    let b: Vec<Sim> = []
+    for p in 0..r.pats.len() {
+        if r.dia >= r.pats[p].v.len() { continue }
+        let fin = a[p][a[p].len() - 1]
+        for i in 0..r.pats[p].v[r.dia].s.len() {
+            let s = r.pats[p].v[r.dia].s[i]
+            if s > seg { break }
+            let k = r.pats[p].v[r.dia].k[i]
+            let u = (seg - s) / k
+            if u < fin && azar() < 0.8 {
+                b.push(Sim { p, i, u, k })
+                let _ = azar() // el original sortea aquí un campo que nadie usa; hay que gastarlo
+            }
+        }
+    }
+    let salida: Vec<Vec<Lectura>> = []
+    let v: u64 = 0
+    while v < veces {
+        let l: Vec<Lectura> = []
+        for n in 0..b.len() {
+            let p = b[n].p
+            let fin = a[p][a[p].len() - 1]
+            let s = 0.0
+            while s < cada {
+                if b[n].u >= fin { break }
+                let (j, f) = donde(a[p], b[n].u)
+                let freno = g.freno(r.pats[p].e[j], f, zonas)
+                b[n].u += 9.0 / b[n].k / mayor(1.0, freno)
+                s += 9.0
+            }
+            if b[n].u >= fin { continue }
+            let (j, f) = donde(a[p], b[n].u)
+            let e = r.pats[p].e[j]
+            let frac = menor(1.0, mayor(0.0, f + (azar() - 0.5) * 0.02 / mayor(0.1, g.el[e])))
+            l.push(Lectura { id: "${p}.${b[n].i}", viaje: "${b[n].i}", p, j, g: frac, ts: v.to_f64() * cada + 1.0, esp: false })
+        }
+        salida.push(l)
+        v += 1
+    }
+    salida
+}
+
+// Tramo y avance dentro del recorrido: `u` en segundos del patrón.
+priv fn donde(a: [f64], u: f64) -> (u64, f64) {
+    let i: u64 = 0
+    let b = a.len() - 1
+    while b > i + 1 {
+        let m = (i + b) / 2
+        if a[m] <= u { i = m } else { b = m }
+    }
+    (i, menor(1.0, (u - a[i]) / mayor(1.0, a[i + 1] - a[i])))
+}
+
+// Cuánto frenan las zonas en la fracción `f` del tramo `e`.
+priv fn Grafo.freno(g: Grafo, e: u64, f: f64, zonas: [Zona]) -> f64 {
+    let a = g.e0[e]
+    let fin = g.e0[e + 1]
+    let m = 1.0
+    if fin < a + 2 { return m }
+    let i = std.num.min(fin - 2, a + std.f64.floor((fin - 1 - a).to_f64() * f).to_u64())
+    for n in 0..zonas.len() {
+        let d = hipot(g.ex[i] - zonas[n].x, g.ez[i] - zonas[n].z)
+        if d > zonas[n].r { continue }
+        let toca = match zonas[n].rumbo {
+            .None => true
+            .Some(q) => {
+                let dx = g.ex[i + 1] - g.ex[i]
+                let dz = g.ez[i + 1] - g.ez[i]
+                let l = hipot(dx, dz)
+                (dx * q.x + dz * q.z) / if l == 0.0 { 1.0 } else { l } > 0.7
+            }
+        }
+        if toca { m = mayor(m, zonas[n].f * if g.troncal[e] && !zonas[n].tr { 0.15 } else { 1.0 }) }
+    }
+    m
+}

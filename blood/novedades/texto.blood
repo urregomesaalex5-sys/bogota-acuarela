@@ -1,0 +1,432 @@
+// Texto de afuera: todo se trata como dato y se limpia igual que en el original.
+namespace novedades
+
+pub fn hay(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+
+// ---------- longitudes como las cuenta JavaScript (unidades UTF-16) ----------
+
+@inline
+priv fn unidades(c: u32) -> u64 { if c > 0xffff { 2u64 } else { 1u64 } }
+
+pub fn largo(s: str) -> u64 {
+    let n: u64 = 0
+    for ch in s.chars() {
+        let c: u32 = ch
+        n += unidades(c)
+    }
+    n
+}
+
+/// Byte donde termina el prefijo de a lo sumo `n` unidades (sin partir un carácter).
+pub fn corte_en(s: str, n: u64) -> u64 {
+    let van: u64 = 0
+    let at: u64 = 0
+    for ch in s.chars() {
+        let c: u32 = ch
+        if van + unidades(c) > n { break }
+        van += unidades(c)
+        at += std.text.from_scalar(c).len()
+    }
+    at
+}
+
+/// `s.slice(a, b)` con posiciones en bytes; vacío si `b <= a`. Una posición a mitad de carácter
+/// retrocede a su comienzo: un texto raro nunca tumba el programa.
+pub fn trozo(s: str, a: u64, b: u64) -> str {
+    let desde = s.floor_char_boundary(std.num.min(a, s.len()))
+    let fin = s.floor_char_boundary(std.num.min(b, s.len()))
+    if fin <= desde { return "" }
+    s[desde..fin].clone()
+}
+
+pub fn cola(s: str, a: u64) -> str { trozo(s, a, s.len()) }
+
+// ---------- limpieza ----------
+
+pub fn es_espacio(c: u32) -> bool {
+    match c {
+        0x20 | 0x09 | 0x0a | 0x0b | 0x0c | 0x0d | 0xa0 | 0x1680 | 0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000 | 0xfeff => true
+        _ => c >= 0x2000 && c <= 0x200a
+    }
+}
+
+priv fn es_control(c: u32) -> bool {
+    c <= 0x1f || c == 0x7f || (c >= 0x200b && c <= 0x200f) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)
+}
+
+priv fn entidad(nombre: str) -> str {
+    match nombre {
+        "amp" => "&"
+        "lt" => "<"
+        "gt" => ">"
+        "quot" => "\""
+        "apos" => "'"
+        "nbsp" => " "
+        "ntilde" => "ñ"
+        "Ntilde" => "Ñ"
+        "aacute" => "á"
+        "eacute" => "é"
+        "iacute" => "í"
+        "oacute" => "ó"
+        "uacute" => "ú"
+        "Aacute" => "Á"
+        "Eacute" => "É"
+        "Iacute" => "Í"
+        "Oacute" => "Ó"
+        "Uacute" => "Ú"
+        "uuml" => "ü"
+        "Uuml" => "Ü"
+        "iquest" => "¿"
+        "iexcl" => "¡"
+        "laquo" => "«"
+        "raquo" => "»"
+        "ldquo" => "“"
+        "rdquo" => "”"
+        "lsquo" => "‘"
+        "rsquo" => "’"
+        "ndash" => "–"
+        "mdash" => "—"
+        "hellip" => "…"
+        "deg" => "°"
+        "ordm" => "º"
+        "ordf" => "ª"
+        _ => ""
+    }
+}
+
+priv fn valor_digito(b: u8, base: u32) -> u32 {
+    if b >= '0' && b <= '9' { return (b - '0').to_u32() }
+    if base == 16 && b >= 'a' && b <= 'f' { return (b - 'a').to_u32() + 10 }
+    if base == 16 && b >= 'A' && b <= 'F' { return (b - 'A').to_u32() + 10 }
+    99
+}
+
+priv fn es_letra_ascii(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+
+// Si en `i` empieza una entidad, escribe lo que significa y devuelve dónde sigue el texto.
+priv fn una_entidad(s: str, i: u64, mut o: std.bytes.Bytes) -> Option<u64> {
+    let n = s.len()
+    if i + 1 >= n { return .None }
+    let j = i + 1
+    if s.byte(j) == '#' {
+        j += 1
+        let base: u32 = 10
+        let tope: u64 = 7
+        if j < n && (s.byte(j) == 'x' || s.byte(j) == 'X') {
+            base = 16
+            tope = 6
+            j += 1
+        }
+        let ini = j
+        let v: u32 = 0
+        while j < n && j - ini < tope && valor_digito(s.byte(j), base) < 99 {
+            v = v * base + valor_digito(s.byte(j), base)
+            j += 1
+        }
+        if j == ini || j >= n || s.byte(j) != ';' { return .None }
+        if v > 31 && v < 0x110000 && !(v >= 0xd800 && v < 0xe000) {
+            o.push_str(std.text.from_scalar(v))
+        } else {
+            o.push_byte(' ')
+        }
+        return .Some(j + 1)
+    }
+    while j < n && j - i - 1 < 8 && es_letra_ascii(s.byte(j)) { j += 1 }
+    if j - i - 1 < 2 || j >= n || s.byte(j) != ';' { return .None }
+    let e = entidad(s[i + 1..j])
+    if e.is_empty() { o.push_str(s[i..j + 1]) } else { o.push_str(e) }
+    .Some(j + 1)
+}
+
+priv fn pasada(s: str) -> str {
+    let o = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    let desde: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '&' {
+            let lit = std.bytes.Bytes.new()
+            if una_entidad(s, i, mut lit) is .Some(j) {
+                o.push_str(s[desde..i])
+                o.push_bytes(lit.view_of())
+                i = j
+                desde = j
+                continue
+            }
+        }
+        i += 1
+    }
+    o.push_str(s[desde..s.len()])
+    o.into_str_lossy()
+}
+
+priv fn sin_etiquetas(s: str) -> str {
+    let o = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    let desde: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '<' {
+            let j = i + 1
+            while j < s.len() && s.byte(j) != '>' { j += 1 }
+            if j < s.len() && largo(s[i + 1..j].clone()) <= 400 {
+                o.push_str(s[desde..i])
+                o.push_byte(' ')
+                i = j + 1
+                desde = i
+                continue
+            }
+        }
+        i += 1
+    }
+    o.push_str(s[desde..s.len()])
+    o.into_str_lossy()
+}
+
+/// Junta espacios (y lo que `tambien` diga) en uno solo y quita los de las orillas.
+priv fn juntar_espacios(s: str, controles: bool) -> str {
+    let o = std.bytes.Bytes.with_capacity(s.len())
+    let pendiente = false
+    for ch in s.chars() {
+        let c: u32 = ch
+        if es_espacio(c) || (controles && (es_control(c) || c == '<' || c == '>')) {
+            pendiente = o.len() > 0
+        } else {
+            if pendiente { o.push_byte(' ') }
+            pendiente = false
+            o.push_str(std.text.from_scalar(c))
+        }
+    }
+    o.into_str_lossy()
+}
+
+/// El `limpio` del original: entidades, etiquetas, controles y espacios; `max` 0 es sin tope.
+pub fn limpio(s: str, max: u64) -> str {
+    let t = juntar_espacios(sin_etiquetas(pasada(pasada(s))), true)
+    if max == 0 || largo(t) <= max { return t }
+    let c = t[0..corte_en(t, max - 1)].clone()
+    // quita la última palabra, que pudo quedar partida
+    let k = c.len()
+    while k > 0 && c.byte(k - 1) != ' ' { k -= 1 }
+    let r = if k > 0 { c[0..k - 1].clone() } else { c }
+    r.push("…")
+    r
+}
+
+// Vocal con su marca suelta (U+0301, U+0308, U+0303): lo que NFC juntaría en una letra con tilde.
+priv fn admite(base: u32, marca: u32) -> bool {
+    let b = if base >= 'A' && base <= 'Z' { base + 32 } else { base }
+    if marca == 0x301 { return b == 'a' || b == 'e' || b == 'i' || b == 'o' || b == 'u' }
+    if marca == 0x308 { return b == 'u' }
+    marca == 0x303 && b == 'n'
+}
+
+priv fn sin_tilde(c: u32) -> u32 {
+    match c {
+        0xe1 => 'a'
+        0xe9 => 'e'
+        0xed => 'i'
+        0xf3 => 'o'
+        0xfa | 0xfc => 'u'
+        0xf1 => 'n'
+        0xc1 => 'A'
+        0xc9 => 'E'
+        0xcd => 'I'
+        0xd3 => 'O'
+        0xda | 0xdc => 'U'
+        0xd1 => 'N'
+        _ => c
+    }
+}
+
+priv fn traducir(s: str, minusculas: bool) -> str {
+    let o = std.bytes.Bytes.with_capacity(s.len())
+    let previa: u32 = 0
+    for ch in s.chars() {
+        let c: u32 = ch
+        if c >= 0x300 && admite(previa, c) {
+            previa = 0
+            continue
+        }
+        let p = sin_tilde(c)
+        previa = p
+        let q = if !minusculas { p } else if (p >= 'A' && p <= 'Z') || (p >= 0xc0 && p <= 0xde && p != 0xd7) { p + 32 } else { p }
+        if q < 128 { o.push_byte(q.to_u8()) } else { o.push_str(std.text.from_scalar(q)) }
+    }
+    o.into_str_lossy()
+}
+
+/// Sin tildes, con las mayúsculas como estaban.
+pub fn llano(s: str) -> str { traducir(s, false) }
+
+/// Sin tildes y en minúsculas.
+pub fn bajo(s: str) -> str { traducir(s, true) }
+
+pub fn mayus(s: str) -> str {
+    if s.is_empty() { return "" }
+    let primera = s.byte(0)
+    if primera >= 'a' && primera <= 'z' {
+        let o: str = std.text.from_scalar(primera.to_u32() - 32)
+        o.push(s[1..s.len()])
+        return o
+    }
+    s.clone()
+}
+
+/// Las primeras `n` palabras, con puntos suspensivos si sobran.
+pub fn palabras(s: str, n: u64) -> str {
+    let p = s.split(" ")
+    if p.len() <= n { return s.clone() }
+    let o = std.text.join(p.view_of()[0..n].to_vec(), " ")
+    o.push("…")
+    o
+}
+
+// ---------- direcciones de internet ----------
+
+priv const HEX: str = "0123456789ABCDEF"
+
+priv fn codificar(mut o: std.bytes.Bytes, b: u8) {
+    o.push_byte('%')
+    o.push_byte(HEX.byte((b >> 4).to_u64()))
+    o.push_byte(HEX.byte((b & 15).to_u64()))
+}
+
+priv fn escapar(mut o: std.bytes.Bytes, b: u8, prohibidos: str) {
+    let malo = b <= 0x20 || b >= 0x7f
+    for i in 0..prohibidos.len() {
+        if prohibidos.byte(i) == b { malo = true }
+    }
+    if malo { codificar(mut o, b) } else { o.push_byte(b) }
+}
+
+priv fn host_valido(h: str) -> bool {
+    if h.is_empty() { return false }
+    for i in 0..h.len() {
+        let b = h.byte(i)
+        if b <= 0x20 || b == '#' || b == '/' || b == ':' || b == '<' || b == '>' || b == '?' || b == '@' || b == '[' || b == '\\' || b == ']' || b == '^' || b == '|' || b == '%' || b == 0x7f { return false }
+    }
+    true
+}
+
+priv fn es_punto(s: str) -> bool { s == "." || s == "%2e" || s == "%2E" }
+
+priv fn es_punto_doble(s: str) -> bool {
+    let b = std.text.ascii_lower_str(s)
+    b == ".." || b == ".%2e" || b == "%2e." || b == "%2e%2e"
+}
+
+/// `new URL(u).href` para `http` y `https`; `.None` si no es una dirección así.
+/// Cubre lo que traen las noticias; no convierte dominios con letras no ASCII ni IPv4 raras.
+pub fn url_segura(u: str) -> Option<str> {
+    let ini: u64 = 0
+    let fin = u.len()
+    while ini < fin && u.byte(ini) <= 0x20 { ini += 1 }
+    while fin > ini && u.byte(fin - 1) <= 0x20 { fin -= 1 }
+    let limpia = std.bytes.Bytes.new()
+    for i in ini..fin {
+        let b = u.byte(i)
+        if b != '\t' && b != '\n' && b != '\r' { limpia.push_byte(b) }
+    }
+    let s = limpia.into_str_lossy()
+    let .Ok(dos) = try s.find(":") else { return .None }
+    let esquema = std.text.ascii_lower_str(s[0..dos].clone())
+    if esquema != "http" && esquema != "https" { return .None }
+    let i = dos + 1
+    while i < s.len() && (s.byte(i) == '/' || s.byte(i) == '\\') { i += 1 }
+    let a = i
+    while i < s.len() && s.byte(i) != '/' && s.byte(i) != '\\' && s.byte(i) != '?' && s.byte(i) != '#' { i += 1 }
+    let autoridad = s[a..i].clone()
+    let k = autoridad.len()
+    while k > 0 && autoridad.byte(k - 1) != '@' { k -= 1 }
+    let usuario = if k > 0 { autoridad[0..k - 1].clone() } else { "" }
+    let donde = autoridad[k..autoridad.len()].clone()
+    let host = donde.clone()
+    let puerto: str = ""
+    let p = donde.len()
+    while p > 0 && donde.byte(p - 1) != ':' && donde.byte(p - 1) != ']' { p -= 1 }
+    if p > 0 && donde.byte(p - 1) == ':' {
+        host = donde[0..p - 1].clone()
+        puerto = donde[p..donde.len()].clone()
+    }
+    host = std.text.ascii_lower_str(host)
+    if !host_valido(host) { return .None }
+    let o = std.bytes.Bytes.with_capacity(s.len() + 8)
+    o.push_str(esquema)
+    o.push_str("://")
+    if !usuario.is_empty() {
+        for j in 0..usuario.len() { escapar(mut o, usuario.byte(j), "\"#<>?`{}/;=@[\\]^|") }
+        o.push_byte('@')
+    }
+    o.push_str(host)
+    if !puerto.is_empty() {
+        let n: u64 = 0
+        for j in 0..puerto.len() {
+            let d = puerto.byte(j)
+            if d < '0' || d > '9' { return .None }
+            n = n * 10 + (d - '0').to_u64()
+            if n > 65535 { return .None }
+        }
+        if !((esquema == "http" && n == 80) || (esquema == "https" && n == 443)) {
+            o.push_byte(':')
+            o.push_u64(n)
+        }
+    }
+    // la ruta, resolviendo "." y ".."
+    let tramos: Vec<str> = []
+    if i < s.len() && (s.byte(i) == '/' || s.byte(i) == '\\') { i += 1 }
+    let actual = std.bytes.Bytes.new()
+    while true {
+        let c = if i < s.len() { s.byte(i) } else { 0 }
+        let corta = i >= s.len() || c == '?' || c == '#'
+        if corta || c == '/' || c == '\\' {
+            let t = std.text.from_utf8_lossy(actual.view_of())
+            if es_punto_doble(t) {
+                if tramos.len() > 0 { let _ = tramos.pop() ?? "" }
+                if corta { tramos.push("") }
+            } else if es_punto(t) {
+                if corta { tramos.push("") }
+            } else {
+                tramos.push(t)
+            }
+            actual.clear()
+            if corta { break }
+        } else {
+            escapar(mut actual, c, "\"#<>?`{}^")
+        }
+        i += 1
+    }
+    for t in tramos {
+        o.push_byte('/')
+        o.push_str(t)
+    }
+    if i < s.len() && s.byte(i) == '?' {
+        o.push_byte('?')
+        i += 1
+        while i < s.len() && s.byte(i) != '#' {
+            escapar(mut o, s.byte(i), "\"#<>'")
+            i += 1
+        }
+    }
+    if i < s.len() && s.byte(i) == '#' {
+        o.push_byte('#')
+        i += 1
+        while i < s.len() {
+            escapar(mut o, s.byte(i), "\"<>`")
+            i += 1
+        }
+    }
+    .Some(o.into_str_lossy())
+}
+
+/// El nombre del dominio de una dirección ya normalizada por `url_segura`.
+pub fn dominio(u: str) -> Option<str> {
+    let .Ok(i) = try u.find("://") else { return .None }
+    let a = i + 3
+    let j = a
+    while j < u.len() && u.byte(j) != '/' && u.byte(j) != '?' && u.byte(j) != '#' { j += 1 }
+    let k = j
+    while k > a && u.byte(k - 1) != '@' { k -= 1 }
+    let h = u[k..j].clone()
+    let p = h.len()
+    while p > 0 && h.byte(p - 1) != ':' { p -= 1 }
+    if p > 0 { .Some(h[0..p - 1].clone()) } else { .Some(h) }
+}

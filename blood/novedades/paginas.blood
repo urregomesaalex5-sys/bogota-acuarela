@@ -1,0 +1,227 @@
+// Cortar una página de noticias en entradas con su fecha y su hora.
+namespace novedades
+
+pub struct Entrada {
+    pub fecha: Option<i64>
+    pub min: Option<i64>
+    pub lineas: Vec<str>
+    pub plan: bool
+    pub tuit: bool
+    /// Minutos que dice el tuit que han pasado.
+    pub hace: i64
+    pub en_horas: bool
+    pub cita: bool
+    pub min_pub: bool
+}
+
+pub struct Pagina {
+    pub url: str
+    /// `published_at` en milisegundos, si se entiende.
+    pub cuando: Option<i64>
+    pub dia: Option<i64>
+    pub e: Vec<Entrada>
+}
+
+// Una fecha que no se entiende pero está: nunca es hoy y tapa la del título.
+priv const SIN_DIA: i64 = -9223372036854775807
+
+pub struct PatPaginas {
+    medianoche: Re
+    portada: Re
+    linea: Re
+    cita: Re
+    enlace: Re
+    marca: Re
+    adorno: Re
+    tuit: Re
+    publicado: Re
+    dia_suelto: Re
+    evento: Re
+    corte: Re
+    con_fecha: Re
+    credito: Re
+    via: Re
+    autor: Re
+}
+
+pub fn PatPaginas.new() -> PatPaginas fails { regex.Refused } {
+    PatPaginas {
+        medianoche: re(r"T00:00:00(\.0+)?Z\z")?,
+        portada: re(r"^(noticias|ultimas noticias|movilidad: ultimas|movilidad en bogota: noticias)")?,
+        linea: re(r"\n+")?,
+        cita: re(r"^\s*>")?,
+        enlace: re(r"https?:\/\/\S+")?,
+        marca: re(r"^\s*(?:#{1,6}|>|[-*]\s)\s*")?,
+        adorno: re(r"[*_]{2,}")?,
+        tuit: re(r"^@(?-u:\w)+ (?:([0-9]+) ?(m|min|h|hs|d)(?-u:\b)|((?-u:\w){3} [0-9]{1,2}))")?,
+        publicado: re(r"^publicado el")?,
+        dia_suelto: re(r"^(?:(?:lunes|martes|miercoles|jueves|viernes|sabado|domingo),? )[0-9]{1,2} de [a-z]+(?: de [0-9]{4})?:?\z")?,
+        evento: re(r"^(?:plant[oó]n|marcha|caravana|rodada|evento|concentraci[oó]n|movilizaci[oó]n)[^:]{0,60}:")?,
+        corte: re(r"^corte(?-u:\b)")?,
+        con_fecha: re(r"^(?:actualizacion clave|mi |lu |ma |ju |vi |sa |do )")?,
+        credito: re(r"actualizado:|^creado|^publicado por|^foto(?-u:\b)|^por ")?,
+        via: re(r"calle|carrera|avenida|av\.")?,
+        autor: re(r"^—|^\s*\z")?,
+    }
+}
+
+// `^\s*#{1,6}\s*(.*)$`: un encabezado de markdown.
+priv fn es_encabezado(l: str) -> bool {
+    let t = l.trim()
+    if !t.starts_with("#") { return false }
+    let i: u64 = 0
+    while i < l.len() && l.byte(i) != '#' { i += 1 }
+    let n: u64 = 0
+    while i < l.len() && l.byte(i) == '#' && n < 6 {
+        i += 1
+        n += 1
+    }
+    while i < l.len() && (l.byte(i) == ' ' || (l.byte(i) >= '\t' && l.byte(i) <= '\r')) { i += 1 }
+    let resto = cola(l, i)
+    !resto.contains("\r") && !resto.contains("\u{2028}") && !resto.contains("\u{2029}")
+}
+
+priv struct Corte {
+    fecha: Option<i64>
+    e: Vec<Entrada>
+    seccion: Option<i64>
+    tuits: bool
+}
+
+priv fn Corte.nueva(mut c: Corte) {
+    let plan = c.seccion.is_some()
+    c.e.push(Entrada { fecha: if plan { c.seccion } else { c.fecha }, min: .None, lineas: [], plan, tuit: false, hace: 0, en_horas: false, cita: false, min_pub: false })
+}
+
+priv fn Corte.ultima(c: Corte) -> u64 { c.e.len() - 1 }
+
+priv fn minuto_bog(ms: i64) -> i64 {
+    let local = ms - 5 * HORA
+    (local - piso_div(local, DIA) * DIA) / 60000
+}
+
+priv fn PatPaginas.renglon(p: PatPaginas, fp: PatFechas, hoy: i64, mut c: Corte, cruda: str) {
+    let encabezado = es_encabezado(cruda)
+    let cita = p.cita.es(cruda)
+    let sin = p.enlace.cambiar(cruda, " ", true)
+    let l = limpio(p.adorno.cambiar(p.marca.cambiar(sin, "", false), "", true), 0)
+    if l.is_empty() { return }
+    let b = bajo(l)
+    if l == "..." { return } // recorte del buscador
+    if p.tuit.primero(l) is .Some(m) {
+        c.tuits = true
+        c.nueva()
+        let u = c.ultima()
+        let unidad = m.grupo(l, 2)
+        let cuantos = std.num.parse_u64(m.grupo(l, 1)) catch {
+            std.Malformed { .. } => 0
+            std.Overflow { .. } => 1000000000
+        }
+        let factor: i64 = if unidad.starts_with("h") { 60 } else if unidad == "d" { 1440 } else { 1 }
+        c.e[u].tuit = true
+        c.e[u].hace = if m.hay_grupo(1) { std.num.min(cuantos, 1000000000u64).to_i64() * factor } else { 1000000 }
+        c.e[u].en_horas = m.hay_grupo(2) && !unidad.starts_with("m")
+        c.e[u].fecha = .None
+        return
+    }
+    if c.tuits && !c.e[c.ultima()].tuit { return }
+    if p.publicado.es(b) {
+        let f = fp.fechas(l, hoy)
+        if f.len() > 0 {
+            let u = c.ultima()
+            c.e[u].fecha = .Some(f[0].dia)
+            c.e[u].min = .None
+        }
+        return
+    }
+    let fl = fp.fechas(l, hoy)
+    if fl.len() > 0 && p.dia_suelto.es(b) {
+        c.seccion = .Some(fl[0].dia)
+        c.nueva()
+        return
+    }
+    if encabezado {
+        c.nueva()
+        let u = c.ultima()
+        if fl.len() == 1 { c.e[u].fecha = .Some(fl[0].dia) }
+        c.e[u].lineas.push(l)
+        return
+    }
+    if p.evento.es(b) && c.seccion.is_some() { c.nueva() }
+    if p.corte.es(b) {
+        let previa = c.e[c.ultima()].fecha
+        c.nueva()
+        let u = c.ultima()
+        c.e[u].min = fp.hora(l)
+        if previa.is_some() { c.e[u].fecha = previa }
+        return
+    }
+    if p.con_fecha.es(b) && fl.len() > 0 && largo(l) < 90 {
+        c.nueva()
+        let u = c.ultima()
+        c.e[u].fecha = .Some(fl[0].dia)
+        c.e[u].min = fp.hora(l)
+        return
+    }
+    if p.credito.es(b) && largo(l) < 160 && !p.via.es(b) { return }
+    if cita && !p.autor.es(l) && !c.e[c.ultima()].cita {
+        c.nueva()
+        let u = c.ultima()
+        c.e[u].cita = true
+    }
+    if l.starts_with("—") {
+        if fl.len() > 0 {
+            let u = c.ultima()
+            c.e[u].fecha = .Some(fl[0].dia)
+        }
+        c.nueva()
+        return
+    }
+    let u = c.ultima()
+    c.e[u].lineas.push(l)
+}
+
+/// Las entradas de un resultado de búsqueda (`url`, `published_at`, `title`, `highlights`).
+pub fn PatPaginas.entradas(p: PatPaginas, fp: PatFechas, r: std.json.Value, move url: str, hoy: i64) -> Pagina {
+    let publicado = cadena(campo(r, "published_at")) ?? ""
+    let cuando = leer_iso(publicado)
+    let sin_hora = p.medianoche.es(publicado)
+    let dia: Option<i64> = .None
+    if !publicado.is_empty() {
+        if sin_hora {
+            let d = publicado[0..corte_en(publicado, 10)].clone()
+            dia = .Some(if d.len() == 10 && leer_iso(d) is .Some(ms) { piso_div(ms, DIA) } else { SIN_DIA })
+        } else if cuando is .Some(ms) {
+            dia = .Some(dia_bog(ms))
+        }
+    }
+    let titulo = limpio(texto_de(campo(r, "title")), 300)
+    let ft = fp.fechas(titulo, hoy)
+    let pag: Option<i64> = if dia.is_some() { dia } else if ft.len() == 1 { Option.Some(ft[0].dia) } else { Option.None }
+    let c = Corte { fecha: pag, e: [], seccion: .None, tuits: false }
+    if !titulo.is_empty() && !p.portada.es(bajo(titulo)) {
+        c.nueva()
+        if dia.is_some() && !sin_hora && cuando is .Some(ms) { c.e[0].min = .Some(minuto_bog(ms)) }
+        c.e[0].min_pub = true
+        if ft.len() > 0 { c.e[0].fecha = .Some(ft[ft.len() - 1].dia) }
+        c.e[0].lineas.push(titulo)
+    }
+    for h in elementos(campo(r, "highlights")) {
+        c.nueva()
+        if c.seccion.is_some() {
+            c.seccion = .None
+            let u = c.ultima()
+            c.e[u].fecha = pag
+            c.e[u].plan = false
+        }
+        let todo = texto_de(h)
+        for l in todo.split("\n") {
+            if !l.is_empty() { p.renglon(fp, hoy, mut c, l) }
+        }
+    }
+    let e: Vec<Entrada> = []
+    for x in move c.e {
+        if x.lineas.len() > 0 { e.push(move x) }
+    }
+    Pagina { url, cuando, dia, e }
+}

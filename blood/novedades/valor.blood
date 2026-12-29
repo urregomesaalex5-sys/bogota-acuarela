@@ -1,0 +1,86 @@
+// Lo que llega de afuera, leído como lo leería JavaScript: cualquier campo puede faltar o venir de otro tipo.
+namespace novedades
+
+pub fn campo(v: std.json.Value, k: str) -> std.json.Value {
+    if v.get_view(k) is .Some(x) { return x.to_owned() }
+    std.json.Value.Null
+}
+
+pub fn elementos(v: std.json.Value) -> Vec<std.json.Value> {
+    let o: Vec<std.json.Value> = []
+    if v is .List { items } {
+        for i in 0..items.len() { o.push(items[i].clone()) }
+    }
+    o
+}
+
+/// Si JavaScript lo toma por verdadero.
+pub fn cierto(v: std.json.Value) -> bool {
+    match v {
+        .Null => false
+        .Bool { value } => value
+        .Str { value } => !value.is_empty()
+        .Number { .. } => v.as_f64() is .Some(n) && n != 0.0
+        _ => true
+    }
+}
+
+/// El texto, solo si es un texto.
+pub fn cadena(v: std.json.Value) -> Option<str> {
+    if v is .Str { value } { return .Some(value.clone()) }
+    .None
+}
+
+/// `String(v)`, con `null` y lo que falta como vacío.
+pub fn texto_de(v: std.json.Value) -> str {
+    match v {
+        .Null => ""
+        .Bool { value } => if value { "true" } else { "false" }.clone()
+        .Str { value } => value.clone()
+        .Number { .. } => match v.as_f64() {
+            .Some(n) => numero_txt(n)
+            .None => ""
+        }
+        .List { items } => {
+            let o: str = ""
+            for i in 0..items.len() {
+                if i > 0 { o.push(",") }
+                o.push(texto_de(items[i]))
+            }
+            o
+        }
+        .Object { .. } => "[object Object]"
+    }
+}
+
+/// `+v`; `NaN` si no es un número.
+pub fn numero_de(v: std.json.Value) -> f64 {
+    match v {
+        .Null => 0.0
+        .Bool { value } => if value { 1.0 } else { 0.0 }
+        .Number { .. } => v.as_f64() ?? std.f64.NAN
+        .Str { value } => {
+            let t = value.trim()
+            if t.is_empty() { return 0.0 }
+            std.num.parse_f64(t) catch { std.Malformed { .. } => std.f64.NAN }
+        }
+        // `+[]` es 0 y `+['5']` es 5: una lista se lee por su texto
+        .List { .. } => numero_de(std.json.Value.Str { value: texto_de(v) })
+        .Object { .. } => std.f64.NAN
+    }
+}
+
+/// Como escribe JavaScript un número corriente.
+pub fn numero_txt(n: f64) -> str {
+    if n == std.f64.floor(n) && std.f64.abs(n) < 9000000000000000.0 { return "${n.to_i64()}" }
+    let s: str = "$n"
+    // JavaScript escribe el signo del exponente
+    if std.f64.abs(n) >= 1.0e21 { return s.replace("e", "e+") }
+    s
+}
+
+/// `Date.parse` de un campo.
+pub fn fecha_de(v: std.json.Value) -> Option<i64> {
+    let .Some(s) = cadena(v) else { return .None }
+    leer_iso(s)
+}

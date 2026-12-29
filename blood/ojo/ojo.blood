@@ -1,0 +1,712 @@
+/// El Ojo compara dónde iba cada bus en una lectura y dónde va en la siguiente, y lo reparte por pedazos
+/// de 80 m. Solo guarda velocidad por pedazo de calle. Distancias en km, tiempos en s, velocidades en km/h.
+///
+/// Igual que `ojo.js`: lo que allá es `Float32Array` aquí se redondea a `f32` en el mismo sitio, porque
+/// de esos redondeos dependen las celdas y los umbrales.
+namespace ojo
+
+pub const R: f64 = 0.08 // lado de la celda
+pub const PASO: f64 = 0.02 // muestreo a lo largo del tramo
+pub const VIDA: f64 = 330.0 // segundos en que una medida pierde peso (decae e veces)
+priv const OCTAVO: f64 = 0.7853981633974483
+
+pub fn rumbo_nombre(o: u64) -> str {
+    match o % 8 {
+        0 => "el oriente"
+        1 => "el suroriente"
+        2 => "el sur"
+        3 => "el suroccidente"
+        4 => "el occidente"
+        5 => "el noroccidente"
+        6 => "el norte"
+        _ => "el nororiente"
+    }
+}
+
+pub struct Danado {
+    pub que: str
+}
+
+/// Los tramos de calle: los puntos del tramo `e` van de `e0[e]` a `e0[e + 1]`.
+pub struct Grafo {
+    pub e0: Vec<u64>
+    pub ex: Vec<f64>
+    pub ez: Vec<f64>
+    pub ec: Vec<f64>
+    pub el: Vec<f64>
+    pub troncal: Vec<bool>
+}
+
+/// Recorrido de un patrón: sus tramos y los segundos de horario en cada parada (uno más que tramos).
+pub struct Trazado {
+    pub e: Vec<u64>
+    pub o: Vec<f64>
+}
+
+/// Posición de un bus: va por el tramo `j` del patrón `p`, en la fracción `g`, leída a los `ts` segundos.
+pub struct Lectura {
+    pub id: str
+    pub viaje: str
+    pub p: u64
+    pub j: u64
+    pub g: f64
+    pub ts: f64
+    pub esp: bool
+}
+
+pub struct Medido {
+    pub x: f64
+    pub z: f64
+    pub km: f64
+    pub v: f64
+    pub vr: f64
+    pub min: f64
+    pub buses: u64
+    pub o: u64
+    pub hacia: str
+    pub tr: bool
+}
+
+pub struct Resumen {
+    pub t: f64
+    pub km: f64
+    pub ritmo: f64
+    pub lento: f64
+    pub buses: u64
+    pub trancones: Vec<Medido>
+    pub desde: f64
+}
+
+/// Lo medido en el pedazo más cercano a un punto.
+pub struct Aqui {
+    pub x: f64
+    pub z: f64
+    pub v: f64
+    pub vr: f64
+    pub buses: u64
+    pub hace: f64
+    pub o: u64
+    pub hacia: str
+    pub tr: bool
+}
+
+/// Qué calles pintar.
+@derive(Copy, Eq)
+pub enum Clase {
+    Todo
+    Calles
+    Tm
+    Carros
+}
+
+priv struct Antes {
+    viaje: str
+    p: u64
+    s: f64
+    ts: f64
+    j: u64
+    q: f64 // desde cuándo está quieto
+    s0: f64
+}
+
+priv struct Paso {
+    id: str
+    h: f64
+}
+
+priv struct Celda {
+    k: i64
+    x: f64
+    z: f64
+    t: f64
+    d: f64
+    n: f64
+    h: f64
+    vr: f64 // 0 mientras no haya entrado casi parado
+    ids: Vec<Paso>
+}
+
+// En orden de llegada, como el Map de JavaScript: de ese orden dependen las sumas y los desempates.
+priv struct Celdas {
+    v: Vec<Celda>
+    donde: Map<i64, u64>
+}
+
+pub struct Ojo {
+    pub g: Grafo
+    pub rutas: Vec<Trazado>
+    /// Velocidad medida por tramo (0 sin dato) y su proporción frente al horario.
+    pub ev: Vec<f32>
+    pub er: Vec<f32>
+    priv largos: Vec<Vec<f64>>
+    priv ei: Vec<u64>
+    priv ek: Vec<i64>
+    priv el: Vec<f64>
+    priv c: Celdas
+    priv antes: Map<str, Antes>
+    priv t: f64
+    priv primera: f64
+    priv usados: u64
+}
+
+// ---------- como en JavaScript ----------
+
+@inline
+priv fn chico(v: f64) -> f64 { v.to_f32().to_f64() }
+
+@inline
+priv fn menor(a: f64, b: f64) -> f64 { if a.is_nan() || b.is_nan() { std.f64.NAN } else if a < b { a } else { b } }
+
+@inline
+priv fn mayor(a: f64, b: f64) -> f64 { if a.is_nan() || b.is_nan() { std.f64.NAN } else if a > b { a } else { b } }
+
+@inline
+priv fn redondea(v: f64) -> f64 {
+    let f = std.f64.floor(v)
+    if v - f >= 0.5 { f + 1.0 } else { f }
+}
+
+// `Math.hypot` de V8: escala por el mayor. El de la libc difiere en el último bit.
+priv fn hipot(a: f64, b: f64) -> f64 {
+    let x = a.abs()
+    let y = b.abs()
+    let m = mayor(x, y)
+    if m == 0.0 || m == std.f64.INFINITY { return m }
+    std.f64.sqrt((x / m) * (x / m) + (y / m) * (y / m)) * m
+}
+
+// ---------- armado ----------
+
+/// Arma el grafo como lo hace `nucleo.js`: puntos en `f32` y largos acumulados sobre ellos.
+pub fn Grafo.new(e0: [u64], ex: [f64], ez: [f64], troncal: [bool]) -> Grafo fails { Danado } {
+    if e0.len() == 0 || e0[0] != 0 || troncal.len() + 1 != e0.len() { fail Danado { que: "faltan tramos" } }
+    for i in 1..e0.len() {
+        if e0[i] < e0[i - 1] { fail Danado { que: "tramos desordenados" } }
+    }
+    let n = e0[e0.len() - 1]
+    if ex.len() != n || ez.len() != n { fail Danado { que: "faltan puntos" } }
+    let x = Vec.with_capacity<f64>(n)
+    let z = Vec.with_capacity<f64>(n)
+    for k in 0..n {
+        // Con un punto disparatado el muestreo cada 20 m no terminaría.
+        if !(ex[k].abs() < 10000.0 && ez[k].abs() < 10000.0) { fail Danado { que: "punto fuera del mapa" } }
+        x.push(chico(ex[k]))
+        z.push(chico(ez[k]))
+    }
+    let ec = Vec.with_capacity<f64>(n)
+    let el = Vec.with_capacity<f64>(troncal.len())
+    for i in 0..troncal.len() {
+        let largo = 0.0
+        for k in e0[i]..e0[i + 1] {
+            if k > e0[i] { largo += hipot(x[k] - x[k - 1], z[k] - z[k - 1]) }
+            ec.push(chico(largo))
+        }
+        el.push(chico(mayor(largo, 0.0001)))
+    }
+    Grafo { e0: e0.to_vec(), ex: x, ez: z, ec, el, troncal: troncal.to_vec() }
+}
+
+pub fn Grafo.de_red(r: red.Red) -> Grafo fails { Danado } {
+    let troncal = Vec.with_capacity<bool>(r.er.len())
+    for e in 0..r.er.len() {
+        troncal.push(r.er[e] < r.rutas.len() && r.rutas[r.er[e]].sistema == "troncal")
+    }
+    Grafo.new(r.e0, r.ex, r.ez, troncal)?
+}
+
+/// Un patrón que no cuadra con el grafo queda sin tramos: sus lecturas se ignoran.
+pub fn Ojo.new(move g: Grafo, move rutas: Vec<Trazado>) -> Ojo {
+    let ne = g.el.len()
+    let largos = Vec.with_capacity<Vec<f64>>(rutas.len())
+    for i in 0..rutas.len() {
+        let ajenos = rutas[i].e.find_index { e => e >= ne }
+        let cabe = rutas[i].o.len() == rutas[i].e.len() + 1 && ajenos.is_none()
+        if !cabe { rutas[i].e.clear() }
+        let a: Vec<f64> = [0.0]
+        for j in 0..rutas[i].e.len() { a.push(chico(a[j] + g.el[rutas[i].e[j]])) }
+        largos.push(a)
+    }
+    let ei = Vec.with_capacity<u64>(ne + 1)
+    let ek: Vec<i64> = []
+    let el: Vec<f64> = []
+    let paso: Vec<Muestra> = []
+    for e in 0..ne {
+        let desde = ek.len()
+        ei.push(desde)
+        anda(g, e, 0.0, g.el[e], mut paso)
+        for m in paso {
+            // La clave se guarda en 32 bits, como el Uint32Array del original.
+            let k = m.k & 0xffffffff
+            if ek.len() > desde && ek[ek.len() - 1] == k {
+                el[el.len() - 1] += m.h
+            } else {
+                ek.push(k)
+                el.push(m.h)
+            }
+        }
+    }
+    ei.push(ek.len())
+    for i in 0..el.len() { el[i] = chico(el[i]) }
+    Ojo {
+        g, rutas, ev: Vec.filled(ne, 0.0f32), er: Vec.filled(ne, 0.0f32), largos, ei, ek, el,
+        c: Celdas { v: [], donde: Map.new() }, antes: Map.new(), t: 0.0, primera: 0.0, usados: 0,
+    }
+}
+
+pub fn Ojo.de_red(r: red.Red) -> Ojo fails { Danado } {
+    let rutas = Vec.with_capacity<Trazado>(r.pats.len())
+    for i in 0..r.pats.len() { rutas.push(Trazado { e: r.pats[i].e.clone(), o: r.pats[i].o.clone() }) }
+    Ojo.new(Grafo.de_red(r)?, rutas)
+}
+
+// Cada pedazo: cuadro de 80 m, hacia dónde va (de 0 a 7) y si es carril de TransMilenio.
+@overflow(wrap)
+priv fn clave(x: f64, z: f64, o: i64, tr: bool) -> i64 {
+    let a = std.f64.floor((x + 40.0) / R).to_i64()
+    let b = std.f64.floor((z + 40.0) / R).to_i64()
+    ((a * 1400 + b) * 8 + o) * 2 + if tr { 1 } else { 0 }
+}
+
+@derive(Copy)
+priv struct Muestra {
+    k: i64
+    h: f64
+    x: f64
+    z: f64
+}
+
+// Recorre el tramo de `d0` a `d1` en pasos de 20 m y deja en `salida` la celda de cada paso.
+priv fn anda(g: Grafo, e: u64, d0: f64, d1: f64, mut salida: Vec<Muestra>) {
+    salida.clear()
+    let a = g.e0[e]
+    let fin = g.e0[e + 1]
+    if fin < a + 2 { return }
+    let b = fin - 1
+    let tot = if g.ec[b] > 0.0 { g.ec[b] } else { 1.0 }
+    let k = g.el[e] / tot
+    let i = a
+    let d = d0
+    let tr = g.troncal[e]
+    while d < d1 - 0.0000001 {
+        let h = menor(PASO, d1 - d)
+        let l = (d + h / 2.0) / k
+        while i + 1 < b && g.ec[i + 1] <= l { i += 1 }
+        let dx = g.ex[i + 1] - g.ex[i]
+        let dz = g.ez[i + 1] - g.ez[i]
+        let largo = g.ec[i + 1] - g.ec[i]
+        let q = if largo > 0.0 { (l - g.ec[i]) / largo } else { 0.0 }
+        let x = g.ex[i] + dx * q
+        let z = g.ez[i] + dz * q
+        let o = redondea(std.f64.atan2(dz, dx) / OCTAVO).to_i64() & 7
+        salida.push(Muestra { k: clave(x, z, o, tr), h, x, z })
+        d += h
+    }
+}
+
+// ---------- medidas ----------
+
+// Suma a la celda `k` (la crea donde cayó la primera muestra) y devuelve su posición.
+priv fn Celdas.suma(mut c: Celdas, k: i64, x: f64, z: f64, t: f64, d: f64, id: str, n: f64, ahora: f64) -> u64 {
+    let i = if c.donde.lookup(k) is .Some(i) {
+        i
+    } else {
+        let i = c.v.len()
+        c.v.push(Celda { k, x, z, t: 0.0, d: 0.0, n: 0.0, h: ahora, vr: 0.0, ids: [] })
+        c.donde.insert(k, i)
+        i
+    }
+    let g = std.f64.exp(-(ahora - c.v[i].h) / VIDA)
+    c.v[i].t = c.v[i].t * g + t
+    c.v[i].d = c.v[i].d * g + d
+    c.v[i].n = c.v[i].n * g + n
+    c.v[i].h = ahora
+    let ya = c.v[i].ids.find_index { p => p.id == id }
+    if ya is .Some(j) {
+        c.v[i].ids[j].h = ahora
+    } else {
+        c.v[i].ids.push(Paso { id: id.clone(), h: ahora })
+    }
+    i
+}
+
+// Cuántas veces pasó un bus por el pedazo.
+priv fn veces(q: Celda, ahora: f64) -> f64 {
+    if q.d > 0.004 && q.t * R / q.d <= 90.0 { return q.d / R }
+    let n = 0.0
+    for p in q.ids { n += std.f64.exp(-(ahora - p.h) / VIDA) }
+    let pasos = mayor(mayor(q.d / R, n), 0.05)
+    if q.d > 0.004 { menor(pasos, if q.t / 90.0 < q.d / R { q.d / R } else { q.t / 90.0 }) } else { pasos }
+}
+
+// Segundos que cuesta pasar por el pedazo.
+@inline
+priv fn cuesta(q: Celda, ahora: f64) -> f64 { q.t / veces(q, ahora) }
+
+// Lo que costaría según el horario de esos mismos buses; si apenas entraron, se completa el pedazo.
+priv fn debe(q: Celda, ahora: f64) -> f64 {
+    if q.d > 0.004 {
+        q.n / q.d * R
+    } else if q.vr != 0.0 && !q.vr.is_nan() {
+        R / q.vr * 3600.0
+    } else {
+        q.n / veces(q, ahora)
+    }
+}
+
+/// Incorpora una lectura de posiciones tomada a los `ahora` segundos. `factor(p)` dice qué tan cargado
+/// viene a esta hora el horario del patrón `p` (ver `pulso`). Devuelve cuántos buses sirvieron para medir.
+/// Las posiciones que no caben en su patrón, o con números que no son finitos, se ignoran.
+pub fn Ojo.lee(mut o: Ojo, l: [Lectura], ahora: f64, factor: u64 -> f64) -> u64 {
+    o.t = ahora
+    let n: u64 = 0
+    let usados: Set<str> = Set.new()
+    let vistos: Set<str> = Set.new()
+    let paso: Vec<Muestra> = []
+    for u in l {
+        vistos.insert(u.id.clone())
+        if u.p >= o.rutas.len() || u.j >= o.rutas[u.p].e.len() || !u.g.is_finite() || !u.ts.is_finite() { continue }
+        let e = o.rutas[u.p].e[u.j]
+        let s = o.largos[u.p][u.j] + u.g * o.g.el[e]
+        let previo = o.antes.remove(u.id.clone())
+        let sigue = match previo {
+            .Some(v) => v.viaje == u.viaje && v.p == u.p
+            .None => false
+        }
+        if !sigue {
+            o.antes.insert(u.id.clone(), Antes { viaje: u.viaje.clone(), p: u.p, s, ts: u.ts, j: u.j, q: u.ts, s0: s })
+            continue
+        }
+        let .Some(v) = move previo else { continue }
+        let dt = u.ts - v.ts
+        if dt < 20.0 {
+            o.antes.insert(u.id.clone(), move v)
+            continue
+        }
+        let ds = s - v.s
+        let s0 = v.s0
+        let parado = v.q
+        if (s - v.s0).abs() > 0.03 {
+            s0 = s
+            parado = u.ts
+        }
+        let ini = v.s
+        let j0 = v.j
+        let largo = o.largos[u.p][o.largos[u.p].len() - 1]
+        let sirve = dt <= 210.0 && ds > -0.04 && ds / dt * 3600.0 < 85.0 && !u.esp && ini > 0.3 && s < largo - 0.3 && u.ts - parado < 420.0
+        o.antes.insert(u.id.clone(), Antes { viaje: u.viaje.clone(), p: u.p, s, ts: u.ts, j: u.j, q: parado, s0 })
+        if !sirve { continue }
+        n += 1
+        usados.insert(u.id.clone())
+        let f = factor(u.p)
+        let kk = if f == 0.0 || f.is_nan() { 1.0 } else { f }
+        if ds < 0.03 {
+            let porkm = o.porkm(u.p, u.j, kk)
+            let hasta = menor(o.g.el[e], s - o.largos[u.p][u.j])
+            let d1 = if hasta == 0.0 || hasta.is_nan() { 0.001 } else { hasta }
+            let d = mayor(0.0, ds)
+            anda(o.g, e, mayor(0.0, hasta - 0.001), d1, mut paso)
+            for m in paso {
+                let i = o.c.suma(m.k, m.x, m.z, dt, d, u.id, d * porkm, ahora)
+                o.c.v[i].vr = menor(70.0, 3600.0 / porkm)
+            }
+            continue
+        }
+        let i = j0
+        while i <= u.j {
+            let ei = o.rutas[u.p].e[i]
+            let porkm = o.porkm(u.p, i, kk)
+            let d0 = if i == j0 { mayor(0.0, ini - o.largos[u.p][i]) } else { 0.0 }
+            let d1 = if i == u.j { s - o.largos[u.p][i] } else { o.g.el[ei] }
+            anda(o.g, ei, d0, d1, mut paso)
+            for m in paso {
+                let _ = o.c.suma(m.k, m.x, m.z, dt * m.h / ds, m.h, u.id, m.h * porkm, ahora)
+            }
+            i += 1
+        }
+    }
+    let viejos: Vec<str> = []
+    o.antes.for_each() { id, v => { if !vistos.contains(id.clone()) && ahora - v.ts > 600.0 { viejos.push(id.clone()) } } }
+    for id in viejos { let _ = o.antes.remove(id.clone()) }
+    o.c.poda(ahora)
+    if o.primera == 0.0 { o.primera = ahora }
+    o.usados = usados.len()
+    n
+}
+
+// Segundos de horario por km en el tramo `j` del patrón.
+priv fn Ojo.porkm(o: Ojo, p: u64, j: u64, kk: f64) -> f64 {
+    (o.rutas[p].o[j + 1] - o.rutas[p].o[j]) * kk / mayor(0.01, o.g.el[o.rutas[p].e[j]])
+}
+
+// Olvida a los buses que no pasan hace 10 minutos y las celdas que se quedan sin ninguno.
+priv fn Celdas.poda(mut c: Celdas, ahora: f64) {
+    let queda: u64 = 0
+    for i in 0..c.v.len() {
+        c.v[i].ids.retain { p => !(ahora - p.h > 600.0) }
+        if c.v[i].ids.len() > 0 {
+            if queda != i { c.v.swap(queda, i) }
+            queda += 1
+        }
+    }
+    if queda < c.v.len() {
+        c.v.truncate(queda)
+        c.donde.clear()
+        for i in 0..c.v.len() { c.donde.insert(c.v[i].k, i) }
+    }
+}
+
+/// Junta lo medido por tramo de calle (deja `ev` y `er`) y busca los trancones.
+pub fn Ojo.evalua(mut o: Ojo) -> Resumen {
+    for e in 0..o.ev.len() {
+        o.ev[e] = 0.0f32
+        o.er[e] = 0.0f32
+    }
+    let ahora = o.t
+    let malos: Vec<i64> = []
+    let es_malo: Set<i64> = Set.new()
+    // Cada celda se repite en varios tramos: su costo se calcula una sola vez.
+    let costo = Vec.with_capacity<f64>(o.c.v.len())
+    let norma = Vec.with_capacity<f64>(o.c.v.len())
+    for i in 0..o.c.v.len() {
+        costo.push(cuesta(o.c.v[i], ahora))
+        norma.push(debe(o.c.v[i], ahora))
+    }
+    for e in 0..o.ev.len() {
+        let t = 0.0
+        let n = 0.0
+        let todo = 0.0
+        let medido = 0.0
+        for i in o.ei[e]..o.ei[e + 1] {
+            let h = o.el[i]
+            todo += h
+            if o.c.donde.lookup(o.ek[i]) is .Some(q) {
+                t += costo[q] * h / R
+                n += norma[q] * h / R
+                medido += h
+            }
+        }
+        let ex = t - n
+        if medido == 0.0 || medido.is_nan() || (medido / todo < 0.4 && ex < 80.0) { continue }
+        let v = menor(70.0, medido / t * 3600.0)
+        o.ev[e] = v.to_f32()
+        o.er[e] = (n / t).to_f32()
+        if v < 14.0 && t > n * 1.5 && ex > 40.0 {
+            for i in o.ei[e]..o.ei[e + 1] {
+                if o.c.donde.contains(o.ek[i]) && es_malo.insert(o.ek[i]) { malos.push(o.ek[i]) }
+            }
+        }
+    }
+    let tr = 0.0
+    let tm = 0.0
+    let km = 0.0
+    let kl = 0.0
+    for i in 0..o.c.v.len() {
+        tm += costo[i]
+        tr += norma[i]
+        km += R
+        if R / costo[i] * 3600.0 < 9.0 { kl += R }
+    }
+    Resumen {
+        t: ahora, km, ritmo: if tm != 0.0 && !tm.is_nan() { tr / tm } else { 0.0 }, lento: if km != 0.0 { kl / km } else { 0.0 },
+        buses: o.usados, trancones: o.c.grupos(malos, es_malo, costo, norma), desde: o.primera,
+    }
+}
+
+// Junta las celdas lentas vecinas (3 por 3 y rumbo parecido, sin mezclar capas) en trancones.
+priv fn Celdas.grupos(c: Celdas, malos: [i64], es_malo: Set<i64>, costo: [f64], norma: [f64]) -> Vec<Medido> {
+    let visto: Set<i64> = Set.new()
+    let salida: Vec<Medido> = []
+    let pila: Vec<i64> = []
+    let grupo: Vec<u64> = []
+    for k0 in malos {
+        if !visto.insert(k0) { continue }
+        pila.push(k0)
+        grupo.clear()
+        while pila.len() > 0 {
+            let k = pila[pila.len() - 1]
+            pila.truncate(pila.len() - 1)
+            if c.donde.lookup(k) is .Some(q) { grupo.push(q) }
+            let tr = k & 1
+            let oc = (k >> 1) & 7
+            let w = k >> 4
+            let a = std.f64.floor(w.to_f64() / 1400.0).to_i64()
+            let b = w % 1400
+            for i in -1i64..=1 {
+                for j in -1i64..=1 {
+                    for d in [0i64, 1, 7] {
+                        let n = (((a + i) * 1400 + b + j) * 8 + ((oc + d) & 7)) * 2 + tr
+                        if es_malo.contains(n) && visto.insert(n) { pila.push(n) }
+                    }
+                }
+            }
+        }
+        if c.grupo(grupo, costo, norma) is .Some(m) { salida.push(move m) }
+    }
+    salida.sort_by() { a, b => {
+        let d = b.min * std.f64.sqrt(b.buses.to_f64()) - a.min * std.f64.sqrt(a.buses.to_f64())
+        if d < 0.0 { std.Ordering.Less } else if d > 0.0 { std.Ordering.Greater } else { std.Ordering.Equal }
+    } }
+    salida
+}
+
+priv fn Celdas.grupo(c: Celdas, g: [u64], costo: [f64], norma: [f64]) -> Option<Medido> {
+    if g.len() == 0 { return .None }
+    let ids: Set<str> = Set.new()
+    let x0 = 99.0
+    let x1 = -99.0
+    let z0 = 99.0
+    let z1 = -99.0
+    let t = 0.0
+    let n = 0.0
+    let sx = 0.0
+    let sz = 0.0
+    let w = 0.0
+    let rumbos = [0.0f32; 8]
+    let peor = g[0]
+    let cp = 0.0
+    for q in g {
+        let cu = costo[q]
+        let nr = norma[q]
+        for p in c.v[q].ids { ids.insert(p.id.clone()) }
+        x0 = menor(x0, c.v[q].x)
+        x1 = mayor(x1, c.v[q].x)
+        z0 = menor(z0, c.v[q].z)
+        z1 = mayor(z1, c.v[q].z)
+        t += cu
+        n += nr
+        let p = mayor(0.0, cu - nr) + 0.001
+        let o = ((c.v[q].k >> 1) & 7).to_u64()
+        rumbos[o] = (rumbos[o].to_f64() + p).to_f32()
+        w += p
+        sx += c.v[q].x * p
+        sz += c.v[q].z * p
+        if cu > cp {
+            cp = cu
+            peor = q
+        }
+    }
+    let celdas = g.len().to_f64()
+    let km = mayor(R, hipot(x1 - x0, z1 - z0))
+    let v = R * celdas / t * 3600.0
+    let vr = R * celdas / n * 3600.0
+    let min = (km / v - km / vr) * 60.0
+    let r: u64 = 0
+    for i in 0..8u64 {
+        if rumbos[i] > rumbos[r] { r = i }
+    }
+    if ids.len() < 2 || min < 0.7 { return .None }
+    let cx = peor
+    let d = 9.0
+    for q in g {
+        let h = hipot(c.v[q].x - sx / w, c.v[q].z - sz / w)
+        if h < d {
+            d = h
+            cx = q
+        }
+    }
+    .Some(Medido { x: c.v[cx].x, z: c.v[cx].z, km, v, vr, min, buses: ids.len(), o: r, hacia: rumbo_nombre(r), tr: (c.v[peor].k & 1) == 1 })
+}
+
+/// Lo medido más cerca de un punto, a menos de `m` km.
+pub fn Ojo.en(o: Ojo, x: f64, z: f64, m: f64) -> Option<Aqui> {
+    let b: u64 = 0
+    let hay = false
+    let d = m
+    for i in 0..o.c.v.len() {
+        let h = hipot(o.c.v[i].x - x, o.c.v[i].z - z)
+        if h < d {
+            d = h
+            b = i
+            hay = true
+        }
+    }
+    if !hay { return .None }
+    let bk = o.c.v[b].k
+    let t = 0.0
+    let n = 0.0
+    let celdas: f64 = 0.0
+    let ultimo = std.f64.NEG_INFINITY
+    let ids: Set<str> = Set.new()
+    for i in 0..o.c.v.len() {
+        if (o.c.v[i].k & 15) != (bk & 15) || !(hipot(o.c.v[i].x - o.c.v[b].x, o.c.v[i].z - o.c.v[b].z) < 0.2) { continue }
+        celdas += 1.0
+        t += cuesta(o.c.v[i], o.t)
+        n += debe(o.c.v[i], o.t)
+        ultimo = mayor(ultimo, o.c.v[i].h)
+        for p in o.c.v[i].ids { ids.insert(p.id.clone()) }
+    }
+    let rumbo = ((bk >> 1) & 7).to_u64()
+    .Some(Aqui {
+        x: o.c.v[b].x, z: o.c.v[b].z, v: menor(70.0, R * celdas / t * 3600.0), vr: menor(70.0, R * celdas / n * 3600.0),
+        buses: ids.len(), hace: mayor(0.0, o.t - ultimo), o: rumbo, hacia: rumbo_nombre(rumbo), tr: (bk & 1) == 1,
+    })
+}
+
+/// Para el planeador: hasta 10 trancones de calles con carros; cada uno frena solo su sentido.
+pub fn Resumen.para(r: Resumen) -> Vec<red.Trancon> {
+    let salida: Vec<red.Trancon> = []
+    for i in 0..r.trancones.len() {
+        if r.trancones[i].tr { continue }
+        if salida.len() == 10 { break }
+        let a = r.trancones[i].o.to_f64() * std.f64.PI / 4.0
+        salida.push(red.Trancon {
+            x: r.trancones[i].x, z: r.trancones[i].z, f: menor(5.0, r.trancones[i].min / 60.0 * r.trancones[i].vr / 1.25),
+            dx: std.f64.cos(a), dz: std.f64.sin(a),
+        })
+    }
+    salida
+}
+
+pub fn Ojo.olvida(mut o: Ojo) {
+    o.c.v.clear()
+    o.c.donde.clear()
+    o.antes.clear()
+    for e in 0..o.ev.len() { o.ev[e] = 0.0f32 }
+    o.primera = 0.0
+    o.t = 0.0
+}
+
+/// Segundos de la primera lectura (0 si todavía no hay).
+pub fn Ojo.lecturas(o: Ojo) -> f64 { o.primera }
+
+// ---------- color ----------
+
+/// Del rojo al verde según `v` (8 o menos es rojo, 26 o más es verde), en componentes de 0 a 1.
+pub fn calor(v: f64) -> (f64, f64, f64) {
+    let u = menor(1.0, mayor(0.0, (v - 8.0) / 18.0))
+    if u < 0.5 {
+        mezcla((194.0 / 255.0, 33.0 / 255.0, 63.0 / 255.0), (231.0 / 255.0, 161.0 / 255.0, 61.0 / 255.0), u * 2.0)
+    } else {
+        mezcla((231.0 / 255.0, 161.0 / 255.0, 61.0 / 255.0), (47.0 / 255.0, 143.0 / 255.0, 151.0 / 255.0), u * 2.0 - 1.0)
+    }
+}
+
+@inline
+priv fn mezcla(a: (f64, f64, f64), b: (f64, f64, f64), u: f64) -> (f64, f64, f64) {
+    (a.0 + (b.0 - a.0) * u, a.1 + (b.1 - a.1) * u, a.2 + (b.2 - a.2) * u)
+}
+
+/// Color de una calle que va a la proporción `r` de su horario.
+pub fn tono(r: f64) -> (f64, f64, f64) { calor(8.0 + 18.0 * menor(1.0, mayor(0.0, (r - 0.4) / 0.5))) }
+
+/// Llena `vcol` con un RGBA por tramo, sin asignar nada. Si no cabe, pinta los que quepan.
+pub fn Ojo.pinta(o: Ojo, clase: Clase, mut vcol: [u8]) {
+    let n = std.num.min(o.ev.len(), vcol.len() / 4)
+    for e in 0..n {
+        let v = o.ev[e]
+        let tr = o.g.troncal[e]
+        let va = v != 0.0f32 && (clase == .Todo || (clase == .Tm) == tr)
+        if va {
+            let k = tono(o.er[e].to_f64())
+            vcol[4 * e] = (k.0 * 255.0).to_u8()
+            vcol[4 * e + 1] = (k.1 * 255.0).to_u8()
+            vcol[4 * e + 2] = (k.2 * 255.0).to_u8()
+            vcol[4 * e + 3] = 255
+        } else {
+            vcol[4 * e] = 40
+            vcol[4 * e + 1] = 110
+            vcol[4 * e + 2] = 116
+            vcol[4 * e + 3] = if clase == .Carros { 0 } else { 46 }
+        }
+    }
+}

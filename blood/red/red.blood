@@ -1,0 +1,388 @@
+namespace red
+
+pub const PIE: f64 = 1086.9565217391305 // segundos por km a pie, con el rodeo de las cuadras
+pub const KZ: f64 = 110.57 // km por grado de latitud
+
+@derive(Copy, Eq, Show)
+pub struct Xz {
+    pub x: f64
+    pub z: f64
+}
+
+/// Una parada (o un punto) y su distancia en km.
+@derive(Copy)
+pub struct Lejos {
+    pub s: u64
+    pub d: f64
+}
+
+pub struct Ruta {
+    pub codigo: str
+    pub nombre: str
+    pub sistema: str
+    pub pats: Vec<u64>
+    pub sens: f64
+}
+
+/// Los viajes de un patrón en un tipo de día: hora de salida y ritmo de cada uno. `km` es el ritmo más lento.
+pub struct Viajes {
+    pub s: Vec<f64>
+    pub k: Vec<f64>
+    pub km: f64
+}
+
+/// Hora en que el viaje `i` pasa por un punto que está a `a` segundos de la salida.
+@inline
+pub fn Viajes.hora(v: Viajes, i: u64, a: f64) -> f64 { v.s[i] + a * v.k[i] }
+
+/// Primer viaje que sale a la hora `t` o después.
+pub fn Viajes.desde(v: Viajes, t: f64) -> u64 { parte(v.s, t) }
+
+/// Un sentido de una ruta: paradas `s`, tramos `e`, segundos del horario `o` y segundos corregidos por trancones `a`.
+pub struct Patron {
+    pub ruta: u64
+    pub s: Vec<u64>
+    pub o: Vec<f64>
+    pub a: Vec<f64>
+    pub e: Vec<u64>
+    pub v: Vec<Viajes>
+}
+
+@derive(Copy)
+pub struct Pasa {
+    pub p: u64
+    pub j: u64
+}
+
+/// Dónde estorba un trancón: sitio, fuerza y rumbo. Con rumbo (0,0) estorba en todos los sentidos.
+@derive(Copy)
+pub struct Trancon {
+    pub x: f64
+    pub z: f64
+    pub f: f64
+    pub dx: f64
+    pub dz: f64
+}
+
+pub struct Red {
+    pub sx: Vec<f64>
+    pub sz: Vec<f64>
+    pub par: Vec<str>
+    pub barrio: Vec<str>
+    pub e0: Vec<u64>
+    pub ex: Vec<f64>
+    pub ez: Vec<f64>
+    pub ec: Vec<f64>
+    pub el: Vec<f64>
+    pub er: Vec<u64>
+    pub extra: Vec<f64>
+    pub rutas: Vec<Ruta>
+    pub pats: Vec<Patron>
+    pub pie: Vec<Vec<Lejos>>
+    pub pasa: Vec<Vec<Pasa>>
+    pub dia: u64
+    priv malla: Map<u64, Vec<u64>>
+}
+
+pub struct Malo {
+    pub que: str
+}
+
+/// Primera posición de una lista ordenada cuyo valor no es menor que `t`.
+pub fn parte(v: [f64], t: f64) -> u64 {
+    let lo: u64 = 0
+    let hi = v.len()
+    while lo < hi {
+        let m = (lo + hi) / 2
+        if v[m] < t { lo = m + 1 } else { hi = m }
+    }
+    lo
+}
+
+pub fn a_xz(lat: f64, lon: f64) -> Xz {
+    let kx = 111.32 * std.f64.cos(4.65 * std.f64.PI / 180.0)
+    Xz { x: (lon + 74.10) * kx, z: -(lat - 4.65) * KZ }
+}
+
+pub fn a_grados(p: Xz) -> Xz {
+    let kx = 111.32 * std.f64.cos(4.65 * std.f64.PI / 180.0)
+    Xz { x: 4.65 - p.z / KZ, z: -74.10 + p.x / kx }
+}
+
+// Celdas de 400 m para encontrar rápido lo que está cerca.
+@inline
+priv fn celda(v: f64) -> i64 { std.f64.floor((v + 40.0) / 0.4).to_i64() }
+
+@inline
+priv fn llave(i: i64, j: i64) -> u64 { (i + 4096).to_u64() * 8192 + (j + 4096).to_u64() }
+
+// ---------- lectura ----------
+
+@derive(Copy)
+priv struct Trozo {
+    at: u64
+    ancho: u64
+    n: u64
+}
+
+priv struct Lector {
+    raw: Vec<u8>
+    idx: Map<str, Trozo>
+}
+
+priv fn Lector.u(l: Lector, n: str) -> Vec<f64> fails { Malo } {
+    let .Some(t) = l.idx.lookup(n) else { fail Malo { que: "falta $n" } }
+    if t.at > l.raw.len() || t.ancho * t.n > l.raw.len() - t.at { fail Malo { que: "archivo cortado" } }
+    let b: [u8] = l.raw
+    let o = Vec.with_capacity<f64>(t.n)
+    for i in 0..t.n {
+        let k = t.at + i * t.ancho
+        let v = if t.ancho == 1 {
+            b[k].to_u32()
+        } else if t.ancho == 2 {
+            b[k].to_u32() | (b[k + 1].to_u32() << 8)
+        } else if t.ancho == 4 {
+            b[k].to_u32() | (b[k + 1].to_u32() << 8) | (b[k + 2].to_u32() << 16) | (b[k + 3].to_u32() << 24)
+        } else {
+            fail Malo { que: "tipo raro en $n" }
+        }
+        o.push(if n == "ei" { v.to_i32().to_f64() } else if n == "ep" { v.to_u16().to_i16().to_f64() } else { v.to_f64() })
+    }
+    o
+}
+
+priv fn Lector.ix(l: Lector, n: str) -> Vec<u64> fails { Malo } { l.u(n)?.map { x => x.to_u64() } }
+
+priv fn textos(c: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    let o: Vec<str> = []
+    let it = c
+    while it.next_elem()? is .Some(v) { o.push(v.as_str()?) }
+    o
+}
+
+priv fn numeros(c: std.json.Cursor) -> Vec<f64> fails { std.json.Bad } {
+    let o: Vec<f64> = []
+    let it = c
+    while it.next_elem()? is .Some(v) { o.push(v.as_f64()?) }
+    o
+}
+
+priv fn sens(s: str) -> f64 {
+    match s {
+        "troncal" => 0.35
+        "dual" => 0.7
+        "transmicable" => 0.0
+        _ => 1.0
+    }
+}
+
+/// Un archivo dañado no puede apuntar fuera de su lista: aquí se detiene con un error, no más adelante con una caída.
+priv fn exige(bien: bool, que: str) fails { Malo } { if !bien { fail Malo { que: "red dañada: $que" } } }
+
+priv fn dentro(v: [u64], tope: u64) -> bool {
+    for x in v { if x >= tope { return false } }
+    true
+}
+
+priv fn suma(v: [u64]) -> u64 {
+    let t: u64 = 0
+    for x in v { t += x }
+    t
+}
+
+/// Arma la red con `red.json` y `red.bin` (comprimido o no).
+pub fn Red.lee(meta: [u8], bin: [u8]) -> Red fails { Malo } {
+    armar(meta, bin) catch {
+        std.json.Bad { .. } => fail Malo { que: "red.json está dañado" }
+        Malo { que } => fail Malo { que }
+    }
+}
+
+priv fn armar(meta: [u8], bin: [u8]) -> Red fails { Malo, std.json.Bad } {
+    let raw = if bin.len() > 2 && bin[0] == 0x1f && bin[1] == 0x8b {
+        std.compress.gzip.decompress(bin, 1 << 28) catch { _ => fail Malo { que: "red.bin está dañado" } }
+    } else {
+        bin.to_vec()
+    }
+    let m = std.json.Cursor.new(meta)
+    let l = Lector { raw: move raw, idx: Map.new() }
+    let at: u64 = 0
+    let arr = m.field("arr")?
+    while arr.next_elem()? is .Some(q) {
+        let ancho = q.index(1)?.as_u64()?
+        let n = q.index(2)?.as_u64()?
+        exige(ancho <= 4 && n <= 1 << 28, "tamaños")?
+        l.idx.insert(q.index(0)?.as_str()?, Trozo { at, ancho, n })
+        at += (ancho * n + 3) / 4 * 4
+    }
+    let caja = numeros(m.field("caja")?)?
+    let par = textos(m.field("par")?)?
+    let ns = par.len()
+    let p = l.u("par")?
+    exige(caja.len() >= 4 && p.len() >= 2 * ns, "paradas")?
+    let sx = Vec.with_capacity<f64>(ns)
+    let sz = Vec.with_capacity<f64>(ns)
+    for i in 0..ns {
+        sx.push(caja[0] + p[2 * i] / 65535.0 * (caja[1] - caja[0]))
+        sz.push(caja[2] + p[2 * i + 1] / 65535.0 * (caja[3] - caja[2]))
+    }
+    let nombres = textos(m.field("barN")?)?
+    let bi = numeros(m.field("barI")?)?
+    exige(bi.len() >= ns && bi.all { b => b < nombres.len().to_f64() }, "barrios")?
+    let barrio = Vec.with_capacity<str>(ns)
+    for i in 0..ns {
+        if bi[i] < 0.0 { barrio.push("") } else {
+            let n = nombres[bi[i].to_u64()]
+            let c = n.find("|") catch { _ => n.len() }
+            barrio.push(n[0..c].clone())
+        }
+    }
+    let en = l.ix("en")?
+    let ei = l.u("ei")?
+    let ep = l.u("ep")?
+    let ne = en.len()
+    exige(en.all { n => n > 0 } && ei.len() >= 2 * ne && ep.len() >= 2 * suma(en), "trazados")?
+    let e0 = Vec.with_capacity<u64>(ne + 1)
+    let t: u64 = 0
+    e0.push(0)
+    for n in en { t += n; e0.push(t) }
+    let ex = Vec.with_capacity<f64>(t)
+    let ez = Vec.with_capacity<f64>(t)
+    let ec = Vec.with_capacity<f64>(t)
+    let el = Vec.with_capacity<f64>(ne)
+    for i in 0..ne {
+        let x = ei[2 * i]
+        let z = ei[2 * i + 1]
+        let largo = 0.0
+        for k in e0[i]..e0[i + 1] {
+            x += ep[2 * k]
+            z += ep[2 * k + 1]
+            ex.push(x / 20000.0)
+            ez.push(z / 20000.0)
+            if k > e0[i] { largo += std.f64.hypot(ex[k] - ex[k - 1], ez[k] - ez[k - 1]) }
+            ec.push(largo)
+        }
+        el.push(std.f64.max(largo, 0.0001))
+    }
+    let rutas: Vec<Ruta> = []
+    let rs = m.field("rutas")?
+    while rs.next_elem()? is .Some(q) {
+        let sistema = q.index(2)?.as_str()?
+        rutas.push(Ruta { codigo: q.index(0)?.as_str()?, nombre: q.index(1)?.as_str()?, sens: sens(sistema), sistema, pats: [] })
+    }
+    let pats = patrones(l, mut rutas, ns, ne)?
+    let r = Red { sx, sz, par, barrio, e0, ex, ez, ec, el, er: Vec.filled(ne, 0), extra: Vec.filled(ne, 0.0), rutas, pats, pie: [], pasa: [], dia: 0, malla: Map.new() }
+    for _ in 0..ns { r.pasa.push([]) }
+    for i in 0..r.pats.len() {
+        for e in r.pats[i].e { r.er[e] = r.pats[i].ruta }
+        for j in 0..r.pats[i].s.len() { r.pasa[r.pats[i].s[j]].push(Pasa { p: i, j }) }
+    }
+    for i in 0..ns {
+        r.malla.push_entry(llave(celda(r.sx[i]), celda(r.sz[i])), i)
+    }
+    for i in 0..ns { r.pie.push(r.cerca(r.sx[i], r.sz[i], 0.38).filter { w => w.s != i }) }
+    r
+}
+
+priv fn patrones(l: Lector, mut rutas: Vec<Ruta>, ns: u64, ne: u64) -> Vec<Patron> fails { Malo } {
+    let pr = l.ix("pr")?
+    let pn = l.ix("pn")?
+    let ps = l.ix("ps")?
+    let pe = l.ix("pe")?
+    let po = l.u("po")?
+    let dc = [l.ix("wec")?, l.ix("sac")?, l.ix("suc")?]
+    let ds = [l.u("wes")?, l.u("sas")?, l.u("sus")?]
+    let dk = [l.u("wek")?, l.u("sak")?, l.u("suk")?]
+    exige(pn.len() >= pr.len() && pn.all { n => n > 1 } && dentro(pr, rutas.len()) && dentro(ps, ns) && dentro(pe, ne), "recorridos")?
+    exige(ps.len() >= suma(pn) && po.len() >= suma(pn) && pe.len() + pn.len() >= suma(pn), "recorridos")?
+    for d in 0..3u64 { exige(dc[d].len() >= pr.len() && ds[d].len() >= suma(dc[d]) && dk[d].len() >= suma(dc[d]), "horarios")? }
+    let c: [u64; 3] = [0, 0, 0]
+    let a: u64 = 0
+    let b: u64 = 0
+    let o = Vec.with_capacity<Patron>(pr.len())
+    for i in 0..pr.len() {
+        let n = pn[i]
+        let v: Vec<Viajes> = []
+        for d in 0..3u64 {
+            let q = dc[d][i]
+            let s = Vec.with_capacity<f64>(q)
+            let k = Vec.with_capacity<f64>(q)
+            let km = 0.0
+            for x in c[d]..c[d] + q {
+                s.push(ds[d][x] * 2.0)
+                k.push(dk[d][x] / 100.0)
+                km = std.f64.max(km, dk[d][x] / 100.0)
+            }
+            v.push(Viajes { s, k, km: km + 0.000000001 })
+            c[d] += q
+        }
+        let ho = po.view_of()[a..a + n].to_vec()
+        let base = ho[0]
+        rutas[pr[i]].pats.push(i)
+        o.push(Patron { ruta: pr[i], s: ps.view_of()[a..a + n].to_vec(), a: ho.map { x => x - base }, o: ho, e: pe.view_of()[b..b + n - 1].to_vec(), v })
+        a += n
+        b += n - 1
+    }
+    o
+}
+
+// ---------- consultas ----------
+
+/// Paradas a menos de `r` km, en el orden en que se recorren las celdas.
+pub fn Red.cerca(c: Red, x: f64, z: f64, r: f64) -> Vec<Lejos> {
+    let a = celda(x)
+    let b = celda(z)
+    let m = std.f64.ceil(r / 0.4).to_i64()
+    let o: Vec<Lejos> = []
+    for i in -m..=m {
+        for j in -m..=m {
+            if c.malla.get_view(llave(a + i, b + j)) is .Some(l) {
+                for s in l {
+                    let d = std.f64.hypot(c.sx[s] - x, c.sz[s] - z)
+                    if d <= r { o.push(Lejos { s, d }) }
+                }
+            }
+        }
+    }
+    o
+}
+
+/// Frena los tramos que quedan cerca de cada trancón y corrige los tiempos de todos los patrones.
+pub fn Red.trancar(mut c: Red, t: [Trancon]) {
+    for e in 0..c.el.len() {
+        c.extra[e] = if t.len() == 0 { 0.0 } else { c.estorbo(e, t) }
+    }
+    for p in 0..c.pats.len() {
+        let s = 0.0
+        for j in 1..c.pats[p].a.len() {
+            s += (c.pats[p].o[j] - c.pats[p].o[j - 1]) * (1.0 + c.extra[c.pats[p].e[j - 1]])
+            c.pats[p].a[j] = s
+        }
+    }
+}
+
+priv fn Red.estorbo(c: Red, e: u64, t: [Trancon]) -> f64 {
+    let a = c.e0[e]
+    let b = c.e0[e + 1]
+    let m = 0.0
+    for k in a..b {
+        let suma = 0.0
+        for q in t {
+            let dx = c.ex[k] - q.x
+            let dz = c.ez[k] - q.z
+            let d = dx * dx + dz * dz
+            if d > 5.0 { continue }
+            if q.dx != 0.0 || q.dz != 0.0 {
+                let i = std.num.min(k, b - 2)
+                let rx = c.ex[i + 1] - c.ex[i]
+                let rz = c.ez[i + 1] - c.ez[i]
+                if rx * q.dx + rz * q.dz < 0.7 * std.f64.hypot(rx, rz) { continue }
+            }
+            suma += q.f * std.f64.exp(-d / 0.5)
+        }
+        m += suma
+    }
+    m / (b - a).to_f64() * c.rutas[c.er[e]].sens
+}
+
+pub fn Red.codigo(c: Red, p: u64) -> view str { c.rutas[c.pats[p].ruta].codigo }

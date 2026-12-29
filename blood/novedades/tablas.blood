@@ -1,0 +1,129 @@
+// Las tablas de paradas y lugares, buscadas como en `cerca.js`.
+namespace novedades
+
+priv struct Anotado {
+    q: str
+    p: red.Xz
+    /// Prioridad del buscador de la app: menos de 3 son sitios, no paraderos.
+    pri: u64
+}
+
+pub struct Tablas {
+    priv paradas: Map<str, Vec<red.Xz>>
+    priv exactos: Map<str, red.Xz>
+    priv indice: Vec<Anotado>
+}
+
+// `normalize('NFD')` sin marcas y en minúsculas: a diferencia de `bajo`, quita toda tilde latina.
+priv fn plano(s: str) -> str {
+    let o = std.bytes.Bytes.with_capacity(s.len())
+    for ch in s.chars() {
+        let c: u32 = ch
+        if c >= 0x300 && c <= 0x36f { continue }
+        let b: u32 = match c {
+            0xc0 | 0xc1 | 0xc2 | 0xc3 | 0xc4 | 0xc5 | 0xe0 | 0xe1 | 0xe2 | 0xe3 | 0xe4 | 0xe5 => 'a'
+            0xc7 | 0xe7 => 'c'
+            0xc8 | 0xc9 | 0xca | 0xcb | 0xe8 | 0xe9 | 0xea | 0xeb => 'e'
+            0xcc | 0xcd | 0xce | 0xcf | 0xec | 0xed | 0xee | 0xef => 'i'
+            0xd1 | 0xf1 => 'n'
+            0xd2 | 0xd3 | 0xd4 | 0xd5 | 0xd6 | 0xf2 | 0xf3 | 0xf4 | 0xf5 | 0xf6 => 'o'
+            0xd9 | 0xda | 0xdb | 0xdc | 0xf9 | 0xfa | 0xfb | 0xfc => 'u'
+            0xdd | 0xfd | 0xff => 'y'
+            _ => if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+        }
+        if b < 128 { o.push_byte(b.to_u8()) } else { o.push_str(std.text.from_scalar(b)) }
+    }
+    o.into_str_lossy()
+}
+
+pub fn Tablas.vacias() -> Tablas { Tablas { paradas: Map.new(), exactos: Map.new(), indice: [] } }
+
+pub fn Tablas.poner_parada(mut t: Tablas, nombre: str, p: red.Xz) {
+    t.paradas.push_entry(plano(nombre), p)
+}
+
+/// Agrega una entrada al buscador de lugares; el orden en que se agregan decide los empates.
+pub fn Tablas.poner_lugar(mut t: Tablas, nombre: str, p: red.Xz, pri: u64) {
+    let q = plano(nombre)
+    if !t.exactos.contains(q) { t.exactos.insert(q.clone(), p) }
+    t.indice.push(Anotado { q, p, pri })
+}
+
+priv fn Tablas.las_paradas(t: Tablas, n: str) -> Vec<red.Xz> {
+    match t.paradas.get_view(plano(n)) {
+        .Some(l) => {
+            let o: Vec<red.Xz> = []
+            for p in l { o.push(p) }
+            o
+        }
+        .None => []
+    }
+}
+
+/// Los paraderos con ese nombre (puede haber homónimos).
+pub fn Tablas.paraderos(t: Tablas, n: str) -> Vec<red.Xz> {
+    let r = t.las_paradas(n)
+    if r.len() > 0 { return r }
+    for prefijo in ["Br.", "Pq."] {
+        if n.starts_with(prefijo) {
+            let i = prefijo.len()
+            while i < n.len() && n.byte(i) == ' ' { i += 1 }
+            return t.las_paradas(n[i..n.len()].clone())
+        }
+    }
+    []
+}
+
+pub fn Tablas.lugar(t: Tablas, n: str) -> Option<red.Xz> {
+    let q = plano(n)
+    if t.exactos.lookup(q) is .Some(p) { return .Some(p) }
+    if largo(q) <= 5 { return .None }
+    for e in t.indice {
+        if e.pri < 3 && e.q.contains(q) { return .Some(e.p) }
+    }
+    .None
+}
+
+/// Arma las tablas con `red.json` (paraderos) y `lugares.json` (sitios), como la app.
+pub fn Tablas.de_json(red_json: [u8], lugares_json: [u8]) -> Tablas fails { red.Malo } {
+    let meta = std.json.decode_value_bytes(red_json, 32) catch {
+        std.json.Bad { .. } => fail red.Malo { que: "red.json está dañado" }
+    }
+    let sitios = std.json.decode_value_bytes(lugares_json, 32) catch {
+        std.json.Bad { .. } => fail red.Malo { que: "lugares.json está dañado" }
+    }
+    let t = Tablas.vacias()
+    if meta.get_view("gru") is .Some(.List { items }) {
+        for i in 0..items.len() {
+            let g = items[i].clone()
+            let .Some((nombre, p)) = fila(g) else { continue }
+            t.poner_parada(nombre, p)
+            let estacion = g.at_view(3) is .Some(k) && cierto(k.clone())
+            t.poner_lugar(nombre, p, if estacion { 0u64 } else { 3u64 })
+        }
+    }
+    if sitios.get_view("l") is .Some(.Object { keys, values }) {
+        for i in 0..keys.len() {
+            let pri: u64 = match keys[i] {
+                "Paraderos" | "Estaciones de TransMilenio" | "Pasando ahora" | "Fotodetección" | "Wifi gratis" | "Choques graves" => continue
+                "Parques grandes" => 1
+                "Semáforos" => 4
+                _ => 2
+            }
+            for l in elementos(values[i]) {
+                if fila(l) is .Some((nombre, p)) { t.poner_lugar(nombre, p, pri) }
+            }
+        }
+    }
+    t
+}
+
+// ["nombre", x, z, ...]
+priv fn fila(v: std.json.Value) -> Option<(str, red.Xz)> {
+    let .Some(n) = v.at_view(0) else { return .None }
+    let .Some(x) = v.at_view(1) else { return .None }
+    let .Some(z) = v.at_view(2) else { return .None }
+    let .Some(x) = x.as_f64() else { return .None }
+    let .Some(z) = z.as_f64() else { return .None }
+    .Some((texto_de(n.clone()), red.Xz { x, z }))
+}

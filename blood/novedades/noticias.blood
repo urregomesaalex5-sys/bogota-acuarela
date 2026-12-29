@@ -1,0 +1,443 @@
+// Leer cada entrada, juntar lo repetido y decidir qué sigue vivo.
+namespace novedades
+
+// Las clases de novedad son bits, de la más a la menos importante.
+pub const ACCIDENTE: u32 = 1
+pub const MANIFESTACION: u32 = 2
+pub const CIERRE: u32 = 4
+pub const OBRA: u32 = 8
+pub const VARADO: u32 = 16
+pub const DESVIO: u32 = 32
+pub const TRANCON: u32 = 64
+
+priv const EXPRESIONES_CLASE: [str; 7] = [
+    r"siniestr|accidente|(?-u:\b)choque|(?-u:\b)choco|atropell|volcamiento|volcad[oa]|colision",
+    r"manifestacion|manifestantes|(?-u:\b)marcha(?-u:\b)|planton|protesta|movilizacion|caravana|rodada|velaton",
+    r"(?-u:\b)cierres?(?-u:\b)|cerrad[ao]|bloque(?:o|ad)|paso restringido|via (?:totalmente )?obstruid",
+    r"(?-u:\b)obras?(?-u:\b)|dano en el pavimento|reparacion|mantenimiento|fresado|hundimiento",
+    r"(?-u:\b)varad[oa]|falla mecanica|quedo atravesad",
+    r"(?-u:\b)desvios?(?-u:\b)|desviad[ao]",
+    r"congestion|trancon|alto flujo|aumenta (?:el )?trafico|trafico (?:vehicular )?lento|transito (?:vehicular )?lento|represamiento|alto volumen|semaforica|semaforos? (?:apagad|danad)|movilidad reducida"]
+
+pub struct PatNoticias {
+    clases: Vec<Re>
+    fin: Re
+    nofin: Re
+    sigue: Re
+    ruido: Re
+    respeta_ruido: Re
+    reversible: Re
+    sale: Re
+    ciudad: Re
+    pictograma: Re
+    adornos: Re
+    punto: Re
+    abreviatura: Re
+    alternas: Re
+    ayer: Re
+    hoy: Re
+    pico: Re
+    cierre: Re
+}
+
+pub fn PatNoticias.new() -> PatNoticias fails { regex.Refused } {
+    let clases: Vec<Re> = []
+    for p in EXPRESIONES_CLASE { clases.push(re(p)?) }
+    PatNoticias {
+        clases: move clases,
+        // "la vía fue habilitada" no está aquí: el original tampoco la toma como fin de un cierre
+        fin: re(r"via (?:ya )?habilitada|habilitad[ao]s? (?:la via|el paso|los|ambos)|habilitando (?:la via|el paso|los|ambos)|se restablece|restablecid[ao]|(?:es|fue|fueron|ha sido|ya) (?:retirad|removid|superad|levantad|despejad|atendid)[ao]s?|finaliz(?:a|an|o|ado|ada)(?-u:\b)|fluye con normalidad|se normaliza|normalizad[ao]|mejoran las condiciones|recuperan las condiciones|reapertura|paso restablecido|levantan? (?:el|la) (?:bloqueo|cierre|manifestacion|protesta)")?,
+        nofin: re(r"(?-u:\b)(?:aun no|todavia no|no) (?:se )?(?:ha |han |esta )?(?:sido )?(?:restablec|habilit|retirad|superad|finaliz)")?,
+        sigue: re(r"(?:continua|sigue|persiste|se mantiene|permanece)")?,
+        ruido: re(r"reversible|vias? alternas?|ruta alterna|busca(?:r)? vias|pico y placa|recomendacion|se recomienda|fotomulta")?,
+        respeta_ruido: re(r"siniestr|varad")?,
+        reversible: re(r"reversible")?,
+        sale: re(r"(?-u:\b)(?:ingreso|ingresos|salida|salidas|entrada)(?-u:\b)")?,
+        ciudad: re(r"bogota|ciudad|capital")?,
+        pictograma: re(r"\p{Extended_Pictographic}")?,
+        adornos: re(r"^[\p{Extended_Pictographic}\x{1F3FB}-\x{1F3FF}\x{FE0F}\x{200D}♂♀]+")?,
+        punto: re(r#"[.!?]\s+(?=[A-ZÁÉÍÓÚ¿¡“"])|[.!?]\s*\z"#)?,
+        abreviatura: re(r"(?i)(?:^|[\s(])(?:av|cra|cr|kr|cl|cll|dg|tv|no|a|p|m|a\. ?m|p\. ?m|autop|sr|dr)\z")?,
+        alternas: re(r"(?i)v[ií]as? alternas?.*\z")?,
+        ayer: re(r"(?-u:\b)ayer(?-u:\b)|(?-u:\b)anoche(?-u:\b)")?,
+        hoy: re(r"(?-u:\b)hoy(?-u:\b)")?,
+        pico: re(r"pico y placa")?,
+        cierre: re(r"cierre")?,
+    }
+}
+
+// Las frases de una línea: se corta en cada dibujito y en cada punto que no sea de abreviatura.
+priv fn PatNoticias.frases(p: PatNoticias, linea: str, mut o: Vec<str>) {
+    let cortes: Vec<u64> = [0]
+    for m in p.pictograma.todos(linea) {
+        if m.ini > 0 { cortes.push(m.ini) }
+    }
+    cortes.push(linea.len())
+    for i in 0..cortes.len() - 1 {
+        let parte = p.adornos.cambiar(trozo(linea, cortes[i], cortes[i + 1]), "", false).trim()
+        if parte.is_empty() { continue }
+        let ini: u64 = 0
+        for m in p.punto.todos(parte) {
+            if p.abreviatura.es(llano(trozo(parte, ini, m.ini))) && m.fin < parte.len() { continue }
+            let f = trozo(parte, ini, m.ini + 1).trim()
+            if !f.is_empty() { o.push(f) }
+            ini = m.fin
+        }
+        if ini < parte.len() {
+            let f = cola(parte, ini).trim()
+            if !f.is_empty() { o.push(f) }
+        }
+    }
+}
+
+/// Algo que dice una entrada sobre un sitio.
+pub struct Hecho {
+    pub clases: u32
+    pub fin: bool
+    pub fin_varado: bool
+    pub loc: Option<Lugar>
+    pub b: str
+}
+
+priv fn copiar(l: [Lugar]) -> Vec<Lugar> {
+    let o: Vec<Lugar> = []
+    for x in l { o.push(x.clone()) }
+    o
+}
+
+priv fn Lector.por_via(l: Lector, via: Mencion, sale: bool) -> Lugar {
+    if sale && l.sitios.salida(via) is .Some(s) { return s }
+    let o = lugar_en(.None, via.etiqueta.clone())
+    o.via = .Some(via.clone())
+    o
+}
+
+// Junta las frases que terminan en ':' con lo que sigue y las listas de solo calles.
+priv fn Lector.parrafos(l: Lector, lineas: [str]) -> Vec<str> {
+    let fr: Vec<str> = []
+    for x in lineas { l.pn.frases(x, mut fr) }
+    let u: Vec<str> = []
+    let lista = false
+    for f in fr {
+        let solo = l.sitios.menciones(f)
+        let pelada = solo.len() == 1 && largo(f) <= largo(trozo(llano(f), solo[0].ini, solo[0].fin)) + 3
+        if u.len() > 0 && u[u.len() - 1].ends_with(":") {
+            let k = u.len() - 1
+            u[k].push(" ")
+            u[k].push(f)
+            if pelada { lista = true }
+            continue
+        }
+        if u.len() > 0 && pelada && lista {
+            let k = u.len() - 1
+            u[k].push(" ; ")
+            u[k].push(f)
+            continue
+        }
+        lista = false
+        u.push(f.clone())
+    }
+    u
+}
+
+/// Los hechos que cuenta una entrada, cada uno con su sitio.
+pub fn Lector.leer_entrada(l: Lector, e: Entrada) -> Vec<Hecho> {
+    let p = l.pn
+    let u = l.parrafos(e.lineas)
+    let bt = bajo(std.text.join(e.lineas, " \n "))
+    if p.reversible.es(bt) { return [] }
+    let sale = p.sale.es(bt) && p.ciudad.es(bt)
+    let ctx: Option<Mencion> = .None
+    let ultima: Vec<Lugar> = []
+    let primera: Option<Lugar> = .None
+    let hechos: Vec<Hecho> = []
+    for f in u {
+        let b = bajo(f)
+        if p.ruido.es(b) && !p.respeta_ruido.es(b) { continue }
+        let util = p.alternas.cambiar(f, "", false)
+        let ms = l.sitios.menciones(util)
+        let clases: u32 = 0
+        for i in 0..p.clases.len() {
+            if p.clases[i].es(b) { clases |= 1u32 << i.to_u32() }
+        }
+        let fin = p.fin.es(b) && !p.nofin.es(b)
+        let locs: Vec<Lugar> = []
+        let aparte: Option<Mencion> = .None
+        if ctx is .Some(c) && ms.len() > 0 && !(ms.any { m => misma_via(m, c) }) { aparte = .Some(c.clone()) }
+        let dicho: Option<Lugar> = l.sitios.ubicar(util, aparte)
+        if dicho is .Some(sitio) {
+            ctx = sitio.via.clone()
+            locs.push(sitio.clone())
+        } else if ms.len() > 0 {
+            let dif: Vec<Mencion> = []
+            for i in 0..ms.len() {
+                let primero = true
+                for j in 0..i {
+                    if misma_via(ms[j], ms[i]) { primero = false }
+                }
+                if primero { dif.push(ms[i].clone()) }
+            }
+            for m in dif { locs.push(l.por_via(m, sale)) }
+            if dif.len() == 1 { ctx = .Some(dif[0].clone()) }
+        } else {
+            if l.sitio(util) is .Some(s) { locs.push(s) }
+        }
+        if locs.len() > 0 {
+            ultima = copiar(locs)
+            let mejora = match primera {
+                .Some(x) => x.p.is_none() && locs[0].p.is_some()
+                .None => true
+            }
+            if mejora { primera = .Some(locs[0].clone()) }
+        }
+        if clases == 0 && !fin { continue }
+        let ap = move locs
+        if ap.len() == 0 {
+            if ultima.len() > 0 {
+                ap = copiar(ultima)
+            } else if ctx is .Some(c) {
+                ap.push(l.por_via(c, sale))
+            }
+        }
+        if ap.len() == 0 {
+            hechos.push(Hecho { clases, fin, fin_varado: false, loc: .None, b: b.clone() })
+            continue
+        }
+        // "ya fue retirado, pero el trancón sigue": termina lo varado, sigue el trancón
+        let sigue = fin && clases & TRANCON != 0 && p.sigue.es(b)
+        for loc in ap {
+            hechos.push(Hecho { clases: if sigue { TRANCON } else { clases }, fin: fin && !sigue, fin_varado: sigue, loc: .Some(loc.clone()), b: b.clone() })
+        }
+    }
+    // lo que se dijo antes de tener ubicación hereda la primera
+    let o: Vec<Hecho> = []
+    for h in move hechos {
+        let x = h
+        if x.loc.is_none() {
+            if primera is .Some(s) { x.loc = .Some(s.clone()) }
+        }
+        if x.loc.is_some() { o.push(move x) }
+    }
+    o
+}
+
+/// Un hecho ya fechado y con su fuente.
+pub struct Nota {
+    clases: u32
+    fin: bool
+    fin_varado: bool
+    loc: Lugar
+    b: str
+    min: Option<i64>
+    plan: Option<i64>
+    es_plan: bool
+    vig: Option<Vigencia>
+    franja: Option<Franja>
+    url: str
+    fuente: str
+    texto: str
+    min_pub: bool
+}
+
+@derive(Copy)
+priv struct Dia {
+    hoy: i64
+    ahora: i64
+}
+
+// Anota los hechos de una entrada, si es de hoy.
+priv fn Lector.procesar(l: Lector, pag: Pagina, mut e: Entrada, d: Dia, mut notas: Vec<Nota>) fails { FueraDeCalendario } {
+    let p = l.pn
+    let texto = std.text.join(e.lineas, "\n")
+    let vig = l.fechas.vigencia(texto, d.hoy)?
+    let vale = e.fecha == .Some(d.hoy)
+    if vig is .Some(v) { vale = v.ini <= d.hoy && d.hoy <= v.fin }
+    let plan: Option<i64> = .None
+    if e.plan { plan = l.fechas.hora(texto) }
+    if !vale { return }
+    let plano = bajo(texto)
+    if p.ayer.es(plano) && !p.hoy.es(plano) { return }
+    let min = e.min
+    let sin_plazo = vig.is_none() && !e.plan
+    if min.is_none() && sin_plazo {
+        if l.fechas.hora(texto) is .Some(t) && !p.pico.es(plano) { min = .Some(t) }
+    }
+    if min.is_none() && sin_plazo && pag.dia == .Some(d.hoy) {
+        if pag.cuando is .Some(ms) {
+            let local = ms - 5 * HORA
+            min = .Some((local - piso_div(local, DIA) * DIA) / 60000)
+        }
+        e.min_pub = true
+    }
+    // "Corte 7:47 p. m." a las 10 a. m. es una errata
+    if min is .Some(m) && m > d.ahora + 5 && !e.plan {
+        min = .Some(if m - 720 >= 0 && m - 720 <= d.ahora { m - 720 } else { d.ahora })
+    }
+    let fuente = medio(pag.url)
+    for h in l.leer_entrada(e) {
+        let .Some(loc) = h.loc else { continue }
+        let franja: Option<Franja> = .None
+        if vig.is_some() || p.cierre.es(h.b) { franja = l.fechas.franja(texto) }
+        notas.push(Nota { clases: h.clases, fin: h.fin, fin_varado: h.fin_varado, loc: loc.clone(), b: h.b.clone(), min, plan, es_plan: e.plan, vig, franja, url: pag.url.clone(), fuente: fuente.clone(), texto: plano.clone(), min_pub: e.min_pub })
+    }
+}
+
+priv fn mismo_sitio(a: Lugar, b: Lugar) -> bool {
+    if a.p is .Some(x) && b.p is .Some(y) && !a.salida && !b.salida { return dist(x, y) < 0.25 }
+    let (.Some(va), .Some(vb)) = (a.via.clone(), b.via.clone()) else { return a.etiqueta == b.etiqueta }
+    if (a.cruce.is_some() && a.p.is_none()) || (b.cruce.is_some() && b.p.is_none()) { return a.etiqueta == b.etiqueta }
+    misma_via(va, vb) && a.cruce.is_none() && b.cruce.is_none() && !(a.hasta.is_some() && !a.salida) && !(b.hasta.is_some() && !b.salida)
+}
+
+priv fn principal(clases: u32) -> u32 { clases & (0u32.wrapping_sub(clases)) }
+
+// Los espejos de X no traen fecha: solo sirven si una de sus notas coincide con algo ya confirmado hoy.
+priv fn Lector.espejos(l: Lector, mut pag: Pagina, d: Dia, mut notas: Vec<Nota>) fails { FueraDeCalendario } {
+    let base: Option<i64> = .None
+    for e in pag.e {
+        if !e.tuit || e.en_horas { continue }
+        let .Some(m) = l.fechas.hora(std.text.join(e.lineas, " ")) else { continue }
+        if m > d.ahora { continue }
+        let confirma = false
+        for h in l.leer_entrada(e) {
+            let .Some(loc) = h.loc else { continue }
+            if h.fin || loc.cruce.is_none() { continue }
+            for q in notas {
+                if !q.fin && q.loc.cruce.is_some() && mismo_sitio(q.loc, loc) && principal(q.clases) == principal(h.clases) {
+                    if q.min is .Some(x) && std.num.max(x - m, m - x) < 180 { confirma = true }
+                }
+            }
+        }
+        if confirma {
+            base = .Some(m + e.hace)
+            break
+        }
+    }
+    let .Some(b) = base else { return }
+    let entradas = std.mem.replace(mut pag.e, [])
+    for e in move entradas {
+        if !e.tuit { continue }
+        let est = b - e.hace
+        if est < 0 { continue }
+        let x = e
+        x.fecha = .Some(d.hoy)
+        let m = l.fechas.hora(std.text.join(x.lineas, " "))
+        x.min = .Some(if m is .Some(v) && std.num.max(v - est, est - v) < 90 { v } else { est })
+        l.procesar(pag, mut x, d, mut notas)?
+    }
+}
+
+/// Novedades repetidas, juntas.
+pub struct Grupo {
+    clase: u32
+    loc: Lugar
+    h: Vec<u64>
+}
+
+priv fn juntar(notas: [Nota]) -> Vec<Grupo> {
+    let items: Vec<Grupo> = []
+    for i in 0..notas.len() {
+        if notas[i].fin || notas[i].clases == 0 { continue }
+        // "congestión por camión varado": manda la causa; con obras o cierre queda como cierre
+        let t = if notas[i].es_plan && notas[i].clases & MANIFESTACION != 0 { MANIFESTACION } else { principal(notas[i].clases) }
+        let puesto = for k in 0..items.len() {
+            if mismo_sitio(items[k].loc, notas[i].loc) && (items[k].clase == t || (items[k].loc.p.is_some() && !items[k].loc.salida)) {
+                items[k].h.push(i)
+                if t < items[k].clase { items[k].clase = t }
+                if items[k].loc.p.is_none() && notas[i].loc.p.is_some() { items[k].loc = notas[i].loc.clone() }
+                break true
+            }
+        } else {
+            false
+        }
+        if !puesto { items.push(Grupo { clase: t, loc: notas[i].loc.clone(), h: [i] }) }
+    }
+    items
+}
+
+// Cuántas horas sigue vigente un reporte.
+priv fn vigor(clase: u32) -> i64 {
+    match clase {
+        1 => 6
+        16 | 64 => 4
+        32 => 12
+        2 => 8
+        _ => 24
+    }
+}
+
+priv fn acabado(g: Grupo, notas: [Nota], f: Nota, ultimo: i64) -> bool {
+    if f.min is .Some(m) && ultimo >= 0 && m < ultimo { return false }
+    if f.fin_varado || (f.clases & VARADO != 0 && f.loc.cruce.is_none()) {
+        if g.clase != VARADO { return false }
+        let (.Some(a), .Some(b)) = (g.loc.via.clone(), f.loc.via.clone()) else { return false }
+        return misma_via(a, b)
+    }
+    if !mismo_sitio(f.loc, g.loc) { return false }
+    if f.clases == 0 || f.loc.cruce.is_some() { return true }
+    for i in g.h {
+        if notas[i].clases & f.clases != 0 { return true }
+    }
+    false
+}
+
+priv fn vivo(g: Grupo, notas: [Nota], ahora: i64) -> bool {
+    let ultimo: i64 = -1
+    let fechados: u64 = 0
+    let todos_plan = true
+    for i in g.h {
+        if notas[i].min is .Some(m) && m > ultimo { ultimo = m }
+        if notas[i].vig.is_none() && !notas[i].es_plan { fechados += 1 }
+        if !notas[i].es_plan { todos_plan = false }
+    }
+    for f in notas {
+        if (f.fin || f.fin_varado) && acabado(g, notas, f, ultimo) { return false }
+    }
+    if fechados == g.h.len() && ultimo >= 0 && ahora - ultimo > vigor(g.clase) * 60 { return false }
+    if todos_plan && notas[g.h[0]].plan is .Some(plan) && ahora - plan > 6 * 60 { return false }
+    true
+}
+
+/// Las novedades de las páginas de los buscadores: `url`, `published_at`, `title` y `highlights`.
+pub fn Lector.noticias(l: Lector, resultados: [std.json.Value], cuando: i64) -> Vec<Item> fails { Ilegible } {
+    let hoy = dia_bog(cuando)
+    let d = Dia { hoy, ahora: piso_div(cuando - instante(hoy, 0) + 30000, 60000) }
+    let paginas: Vec<Pagina> = []
+    let vistos: Set<str> = Set.new()
+    for r in resultados {
+        if !r.is_object() { continue }
+        let .Some(url) = url_segura(texto_de(campo(r, "url"))) else { continue }
+        if fecha_de(campo(r, "published_at")) is .Some(t) && t > cuando + 10 * 60000 { continue }
+        let hl = campo(r, "highlights")
+        if cierto(hl) && !hl.is_array() { fail Ilegible {} }
+        let llave = url.clone()
+        llave.push("|")
+        let partes: Vec<str> = []
+        for h in elementos(hl) { partes.push(texto_de(h)) }
+        llave.push(std.text.join(partes, "|"))
+        if !vistos.insert(move llave) { continue }
+        paginas.push(l.pp.entradas(l.fechas, r, move url, hoy))
+    }
+    let notas: Vec<Nota> = []
+    interpretar(l, mut paginas, d, mut notas) catch {
+        FueraDeCalendario { .. } => fail Ilegible {}
+    }
+    let o: Vec<Item> = []
+    for g in juntar(notas) {
+        if vivo(g, notas, d.ahora) { o.push(l.item_noticia(g, notas, d.hoy, d.ahora)) }
+    }
+    o
+}
+
+priv fn interpretar(l: Lector, mut paginas: Vec<Pagina>, d: Dia, mut notas: Vec<Nota>) fails { FueraDeCalendario } {
+    for i in 0..paginas.len() {
+        let entradas = std.mem.replace(mut paginas[i].e, [])
+        for k in 0..entradas.len() {
+            if !entradas[k].tuit { l.procesar(paginas[i], mut entradas[k], d, mut notas)? }
+        }
+        paginas[i].e = move entradas
+    }
+    for i in 0..paginas.len() {
+        if (paginas[i].e.any { e => e.tuit }) { l.espejos(mut paginas[i], d, mut notas)? }
+    }
+}

@@ -1,0 +1,385 @@
+// Fechas y horas. Bogotá es UTC-5 todo el año; un día es su número desde 1970-01-01.
+namespace novedades
+
+pub const HORA: i64 = 3600000 // en milisegundos
+pub const DIA: i64 = 86400000
+
+pub fn piso_div(a: i64, b: i64) -> i64 {
+    let q = a / b
+    if a % b < 0 { q - 1 } else { q }
+}
+
+priv fn dias_de(y: i64, m: i64, d: i64) -> i64 {
+    let marzo = if m <= 2 { y - 1 } else { y }
+    let era = piso_div(marzo, 400)
+    let yoe = marzo - era * 400
+    let mp = if m > 2 { m - 3 } else { m + 9 }
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+@derive(Copy)
+pub struct Civil {
+    pub y: i64
+    pub m: i64
+    pub d: i64
+}
+
+pub fn civil(dia: i64) -> Civil {
+    let z = dia + 719468
+    let era = piso_div(z, 146097)
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    .{ y: yoe + era * 400 + (if m <= 2 { 1 } else { 0 }), m, d }
+}
+
+/// El día, o `.None` si esa fecha no existe en el calendario.
+pub fn ymd(y: i64, m: i64, d: i64) -> Option<i64> {
+    if y < 1000 || y > 9999 || m < 1 || m > 12 || d < 1 || d > 31 { return .None }
+    let dia = dias_de(y, m, d)
+    let c = civil(dia)
+    if c.m != m || c.d != d { return .None }
+    .Some(dia)
+}
+
+pub fn dia_bog(ms: i64) -> i64 { piso_div(ms - 5 * HORA, DIA) }
+
+/// El instante de las 00:00 de Bogotá más `min` minutos.
+pub fn instante(dia: i64, min: i64) -> i64 { dia * DIA + 5 * HORA + min * 60000 }
+
+priv fn dos(mut o: str, n: i64) {
+    if n < 10 { o.push("0") }
+    o.push("$n")
+}
+
+pub fn texto_dia(dia: i64) -> str {
+    let c = civil(dia)
+    let o: str = "${c.y}-"
+    dos(mut o, c.m)
+    o.push("-")
+    dos(mut o, c.d)
+    o
+}
+
+/// "2026-12-28T10:10:00-05:00".
+pub fn iso_bog(ms: i64) -> str {
+    let local = ms - 5 * HORA
+    let dia = piso_div(local, DIA)
+    let s = (local - dia * DIA) / 1000
+    let o = texto_dia(dia)
+    o.push("T")
+    dos(mut o, s / 3600)
+    o.push(":")
+    dos(mut o, s / 60 % 60)
+    o.push(":")
+    dos(mut o, s % 60)
+    o.push("-05:00")
+    o
+}
+
+priv fn cifras(s: str, mut i: u64, n: u64) -> Option<i64> {
+    let v: i64 = 0
+    for _ in 0..n {
+        if i >= s.len() || s.byte(i) < '0' || s.byte(i) > '9' { return .None }
+        v = v * 10 + (s.byte(i) - '0').to_i64()
+        i += 1
+    }
+    .Some(v)
+}
+
+priv fn signo(s: str, mut i: u64, c: u8) -> bool {
+    if i < s.len() && s.byte(i) == c {
+        i += 1
+        return true
+    }
+    false
+}
+
+/// `Date.parse` para fechas ISO 8601 (las que mandan las fuentes). Sin zona, hora de Bogotá, como en el celular.
+pub fn leer_iso(s: str) -> Option<i64> {
+    let i: u64 = 0
+    let y = cifras(s, mut i, 4)?
+    if !signo(s, mut i, '-') { return .None }
+    let m = cifras(s, mut i, 2)?
+    if !signo(s, mut i, '-') { return .None }
+    let d = cifras(s, mut i, 2)?
+    if m < 1 || m > 12 || d < 1 || d > 31 { return .None }
+    let base = dias_de(y, m, d) * DIA
+    if i == s.len() { return .Some(base) }
+    if !signo(s, mut i, 'T') && !signo(s, mut i, ' ') { return .None }
+    let h = cifras(s, mut i, 2)?
+    if !signo(s, mut i, ':') { return .None }
+    let min = cifras(s, mut i, 2)?
+    let seg: i64 = 0
+    let ms: i64 = 0
+    if signo(s, mut i, ':') {
+        seg = cifras(s, mut i, 2)?
+        if signo(s, mut i, '.') {
+            let n: i64 = 100
+            let hay_cifras = false
+            while i < s.len() && s.byte(i) >= '0' && s.byte(i) <= '9' {
+                ms += (s.byte(i) - '0').to_i64() * n
+                n /= 10
+                i += 1
+                hay_cifras = true
+            }
+            if !hay_cifras { return .None }
+        }
+    }
+    if h > 24 || min > 59 || seg > 59 || (h == 24 && (min > 0 || seg > 0 || ms > 0)) { return .None }
+    let t = base + h * HORA + min * 60000 + seg * 1000 + ms
+    if i == s.len() { return .Some(t + 5 * HORA) }
+    if signo(s, mut i, 'Z') { return if i == s.len() { Option.Some(t) } else { Option.None } }
+    let sentido: i64 = if signo(s, mut i, '+') { 1 } else if signo(s, mut i, '-') { -1 } else { return .None }
+    let zh = cifras(s, mut i, 2)?
+    let _ = signo(s, mut i, ':')
+    let zm = cifras(s, mut i, 2)?
+    if i != s.len() { return .None }
+    .Some(t - sentido * (zh * 60 + zm) * 60000)
+}
+
+pub const NMES: [str; 12] = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
+
+/// "3 de diciembre".
+pub fn dia_txt(dia: i64) -> str {
+    let c = civil(dia)
+    "${c.d} de ${NMES[(c.m - 1).to_u64()]}"
+}
+
+priv fn mes(s: str) -> i64 {
+    match s {
+        "ene" => 1
+        "feb" => 2
+        "mar" | "march" => 3
+        "abr" => 4
+        "may" => 5
+        "jun" | "june" => 6
+        "jul" | "july" => 7
+        "ago" | "august" => 8
+        "sep" | "set" | "september" => 9
+        "oct" | "october" => 10
+        "nov" | "november" => 11
+        "dic" | "december" => 12
+        "january" => 1
+        "february" => 2
+        "april" => 4
+        _ => 0
+    }
+}
+
+priv fn num(s: str) -> i64 {
+    let n: Option<i64> = try std.num.parse_i64(s)
+    n ?? 0
+}
+
+priv const DIAS_SEMANA: str = "(?:lunes|martes|miercoles|jueves|viernes|sabado|domingo)"
+
+pub struct PatFechas {
+    dia_mes: Re
+    ingles: Re
+    numerica: Re
+    mes_dia: Re
+    hora: Re
+    desde: Re
+    hasta: Re
+    del_al: Re
+    plazo: Re
+    franja: Re
+    nocturno: Re
+}
+
+pub fn PatFechas.new() -> PatFechas fails { regex.Refused } {
+    let desde: str = r"(a partir del?|desde el|desde|inicia(?:ra)? el)\s*(?:dia\s*)?(?:"
+    desde.push(DIAS_SEMANA)
+    desde.push(r"\s*)?\z")
+    let hasta: str = r"hasta el\s*(?:dia\s*)?(?:"
+    hasta.push(DIAS_SEMANA)
+    hasta.push(r"\s*)?\z")
+    PatFechas {
+        dia_mes: re(r"(?-u:\b)([0-9]{1,2})\s*(?:de\s+|[•·.\-\/]\s*|\s)(ene|feb|mar|abr|may|jun|jul|ago|sep|set|oct|nov|dic)[a-z]*\.?(?:\s*(?:del?|,|[•·.\-\/])?\s*(20[0-9][0-9]))?")?,
+        ingles: re(r"(?-u:\b)(january|february|march|april|may|june|july|august|september|october|november|december) ([0-9]{1,2}), (20[0-9][0-9])")?,
+        numerica: re(r"(?-u:\b)([0-9]{1,2})[.\/]([0-9]{1,2})[.\/](20[0-9][0-9])(?-u:\b)")?,
+        mes_dia: re(r"(?-u:\b)(ene|feb|mar|abr|may|jun|jul|ago|sep|oct|nov|dic)[a-z]* ([0-9]{1,2}) del? (20[0-9][0-9])")?,
+        hora: re(r"(?<![0-9.:])([0-9]{1,2}):([0-9]{2})\s*(a|p)?\.?\s?(m)?(?-u:\b)")?,
+        desde: re(desde)?,
+        hasta: re(hasta)?,
+        del_al: re(r"(?-u:\b)del ([0-9]{1,2}) al ([0-9]{1,2}) de ([a-z]{3})")?,
+        plazo: re(r"(?:periodo|plazo|duracion|durante|por)\s*(?:de\s+|aproximad[oa]s?\s*(?:de\s+)?)*([0-9]+|un|una|dos|tres|cuatro|cinco|seis|siete|ocho|quince)\s*(?:\([0-9]+\)\s*)?(dia|semana|mes)")?,
+        franja: re(r"(?:de|entre|desde)?\s*las ([0-9]{1,2}):([0-9]{2})\s*(?:([ap])\.?\s?m\.?)?\s*(?:a|y|hasta)\s*las ([0-9]{1,2}):([0-9]{2})\s*(?:([ap])\.?\s?m\.?)?")?,
+        nocturno: re(r"nocturn")?,
+    }
+}
+
+@derive(Copy)
+pub struct Fecha {
+    pub dia: i64
+    pub ini: u64
+    pub fin: u64
+}
+
+// Sin año, el más cercano a hoy.
+priv fn cercana(hoy: i64, m: i64, d: i64) -> Option<i64> {
+    let y = civil(hoy).y
+    let mejor: Option<i64> = .None
+    for a in y - 1..=y + 1 {
+        let .Some(f) = ymd(a, m, d) else { continue }
+        if mejor is .Some(x) && std.num.max(x - hoy, hoy - x) <= std.num.max(f - hoy, hoy - f) { continue }
+        mejor = .Some(f)
+    }
+    mejor
+}
+
+/// Todas las fechas escritas en un texto, en orden. Las posiciones son bytes de `bajo(txt)`.
+pub fn PatFechas.fechas(p: PatFechas, txt: str, hoy: i64) -> Vec<Fecha> {
+    let t = bajo(txt)
+    let r: Vec<Fecha> = []
+    for m in p.dia_mes.todos(t) {
+        let d = num(m.grupo(t, 1))
+        let mm = mes(m.grupo(t, 2))
+        let f = if m.hay_grupo(3) { ymd(num(m.grupo(t, 3)), mm, d) } else { cercana(hoy, mm, d) }
+        if f is .Some(dia) { r.push(Fecha { dia, ini: m.ini, fin: m.fin }) }
+    }
+    for m in p.ingles.todos(t) {
+        if ymd(num(m.grupo(t, 3)), mes(m.grupo(t, 1)), num(m.grupo(t, 2))) is .Some(dia) { r.push(Fecha { dia, ini: m.ini, fin: m.fin }) }
+    }
+    for m in p.numerica.todos(t) {
+        if ymd(num(m.grupo(t, 3)), num(m.grupo(t, 2)), num(m.grupo(t, 1))) is .Some(dia) { r.push(Fecha { dia, ini: m.ini, fin: m.fin }) }
+    }
+    for m in p.mes_dia.todos(t) {
+        if ymd(num(m.grupo(t, 3)), mes(m.grupo(t, 1)), num(m.grupo(t, 2))) is .Some(dia) { r.push(Fecha { dia, ini: m.ini, fin: m.fin }) }
+    }
+    r.sort_by { a, b => a.ini.cmp(b.ini) }
+    r
+}
+
+/// La primera hora escrita, en minutos del día.
+pub fn PatFechas.hora(p: PatFechas, txt: str) -> Option<i64> {
+    let t = bajo(txt)
+    let .Some(m) = p.hora.primero(t) else { return .None }
+    let h = num(m.grupo(t, 1))
+    let min = num(m.grupo(t, 2))
+    if h > 23 || min > 59 { return .None }
+    if m.hay_grupo(3) && m.hay_grupo(4) {
+        let q = m.grupo(t, 3)
+        if q == "p" && h < 12 { h += 12 }
+        if q == "a" && h == 12 { h = 0 }
+    }
+    .Some(h * 60 + min)
+}
+
+/// "3:15 p. m."
+pub fn hora_txt(min: i64) -> str {
+    let h = piso_div(min, 60) % 24
+    let m = min % 60
+    let o: str = "${if h % 12 == 0 { 12 } else { h % 12 }}:"
+    dos(mut o, m)
+    o.push(if h < 12 { " a. m." } else { " p. m." })
+    o
+}
+
+@derive(Copy)
+pub struct Vigencia {
+    pub ini: i64
+    pub fin: i64
+}
+
+/// El plazo se sale del calendario: el original revienta ahí y pierde todas las noticias.
+@derive(Copy)
+pub struct FueraDeCalendario {}
+
+priv fn cantidad(s: str) -> i64 {
+    match s {
+        "un" | "una" => 1
+        "dos" => 2
+        "tres" => 3
+        "cuatro" => 4
+        "cinco" => 5
+        "seis" => 6
+        "siete" => 7
+        "ocho" => 8
+        "quince" => 15
+        _ => std.num.parse_i64(s) catch {
+            std.Overflow { .. } => std.i64.MAX
+            std.Malformed { .. } => 0
+        }
+    }
+}
+
+/// El rango escrito: "a partir del 23 de diciembre por un periodo aproximado de un (1) mes".
+pub fn PatFechas.vigencia(p: PatFechas, txt: str, hoy: i64) -> Option<Vigencia> fails { FueraDeCalendario } {
+    let t = bajo(txt)
+    let ini: Option<i64> = .None
+    let fin: Option<i64> = .None
+    for f in p.fechas(txt, hoy) {
+        // los 45 caracteres anteriores bastan para el "a partir del"
+        let a = f.ini
+        let van: u64 = 0
+        while a > 0 && van < 45 {
+            a -= 1
+            while a > 0 && t.byte(a) >= 0x80 && t.byte(a) < 0xc0 { a -= 1 }
+            van += 1
+        }
+        let antes = trozo(t, a, f.ini)
+        if ini.is_none() && p.desde.es(antes) { ini = .Some(f.dia) }
+        if p.hasta.es(antes) { fin = .Some(f.dia) }
+    }
+    if p.del_al.primero(t) is .Some(m) && mes(m.grupo(t, 3)) > 0 {
+        let frase = m.grupo(t, 2)
+        frase.push(" de ")
+        frase.push(m.grupo(t, 3))
+        let fs = p.fechas(frase, hoy)
+        if fs.len() > 0 {
+            let f = civil(fs[0].dia)
+            fin = .Some(fs[0].dia)
+            ini = ymd(f.y, f.m, num(m.grupo(t, 1)))
+        }
+    }
+    if ini is .Some(i) && fin.is_none() {
+        if p.plazo.primero(t) is .Some(m) {
+            let n = cantidad(m.grupo(t, 1))
+            if n == 0 || n > 100000000 { fail FueraDeCalendario {} }
+            let q = m.grupo(t, 2)
+            let f = i + n * (if q == "dia" { 1i64 } else if q == "semana" { 7i64 } else { 31i64 })
+            if f > 100000000 { fail FueraDeCalendario {} }
+            // pasado el año 9999 la fecha sale como "+010000..", que ordena antes que cualquier hoy
+            fin = .Some(if civil(f).y > 9999 { std.i64.MIN } else { f })
+        }
+    }
+    let (.Some(a), .Some(b)) = (ini, fin) else { return .None }
+    .Some(Vigencia { ini: a, fin: b })
+}
+
+@derive(Copy)
+pub struct Franja {
+    pub noche: bool
+    pub de: i64
+    pub a: i64
+}
+
+priv fn en_minutos(h: i64, m: i64, meridiano: str) -> i64 {
+    let extra: i64 = if meridiano.is_empty() {
+        if h >= 12 { 12 } else { 0 }
+    } else if meridiano == "p" {
+        12
+    } else {
+        0
+    }
+    (h % 12 + extra) * 60 + m
+}
+
+/// El horario de un cierre: "de las 9:00 p. m. a las 4:00 a. m." o "nocturno".
+pub fn PatFechas.franja(p: PatFechas, txt: str) -> Option<Franja> {
+    let t = bajo(txt)
+    if p.franja.primero(t) is .Some(m) {
+        let de = en_minutos(num(m.grupo(t, 1)), num(m.grupo(t, 2)), m.grupo(t, 3))
+        let a = en_minutos(num(m.grupo(t, 4)), num(m.grupo(t, 5)), m.grupo(t, 6))
+        return .Some(Franja { noche: false, de, a })
+    }
+    if p.nocturno.es(t) { return .Some(Franja { noche: true, de: 22 * 60, a: 5 * 60 }) }
+    .None
+}

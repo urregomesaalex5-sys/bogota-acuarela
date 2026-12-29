@@ -1,0 +1,861 @@
+namespace rutas
+
+// RAPTOR por rondas (una por bus tomado). Hay dos originales y cada uno es la verdad de lo suyo:
+// `opciones` sigue a motor/src/rutas.rs (f64); `con` y `encuentro` siguen a nucleo.js, que guarda
+// horas, paradas y trazados en Float32 y por eso desempata distinto.
+
+const INF: f64 = 1000000000.0
+const LEJISIMOS: f64 = 1000000.0 // km: más allá la malla de `red` desbordaría, y no hay paradas
+const NADIE: u64 = 0xffffffffffffffff
+const MAX_GENTE: u64 = 64
+
+/// Cuál de los dos originales se imita al redondear.
+@derive(Copy, Eq, Show)
+pub enum Aritmetica { Motor, Navegador }
+
+@derive(Copy)
+pub enum Tramo {
+    Pie { seg: f64, de: i64, a: i64 },
+    Bus { p: u64, i: u64, de: u64, a: u64, sale: f64, llega: f64 },
+}
+
+pub struct Opcion {
+    pub tramos: Vec<Tramo>
+    pub buses: u64
+    pub p10: f64
+    pub p50: f64
+    pub p90: f64
+    pub pena: f64
+    pub rapida: bool
+    pub segura: bool
+    pub directa: bool
+    pub comoda: bool
+}
+
+/// Una parada y los segundos a pie hasta ella.
+@derive(Copy)
+pub struct Anda {
+    pub s: u64
+    pub seg: f64
+}
+
+/// Lo que halla `buscar`: los viajes que mejoran la llegada y la hora más temprana a cada parada.
+pub struct Busqueda {
+    pub viajes: Vec<Vec<Tramo>>
+    pub mejor: Vec<f64>
+}
+
+/// Un lugar de reunión: cuánto tarda cada persona en llegar.
+pub struct Junta {
+    pub l: u64
+    pub t: Vec<f64>
+    pub max: f64
+    pub sum: f64
+}
+
+// ---------- aritmética de cada original ----------
+
+@inline
+priv fn guarda(x: f64, n: Aritmetica) -> f64 {
+    match n {
+        .Motor => x
+        .Navegador => x.to_f32().to_f64()
+    }
+}
+
+/// Hora en que el viaje `i` pasa por un punto que está a `a` segundos de la salida.
+@inline
+priv fn hora(v: red.Viajes, i: u64, a: f64, n: Aritmetica) -> f64 {
+    match n {
+        .Motor => v.hora(i, a)
+        // JavaScript multiplica por el byte y divide después: no redondea igual
+        .Navegador => v.s[i] + a * std.f64.round(v.k[i] * 100.0) / 100.0
+    }
+}
+
+/// Paradas a menos de `r` km, en el orden de la malla.
+priv fn cerca(c: red.Red, x: f64, z: f64, r: f64, n: Aritmetica) -> Vec<red.Lejos> {
+    if !(std.f64.abs(x) < LEJISIMOS && std.f64.abs(z) < LEJISIMOS) { return [] }
+    if n == .Motor { return c.cerca(x, z, r) }
+    let o: Vec<red.Lejos> = []
+    for q in c.cerca(x, z, r + 0.001) {
+        let d = std.f64.hypot(guarda(c.sx[q.s], n) - x, guarda(c.sz[q.s], n) - z)
+        if d <= r { o.push(red.Lejos { s: q.s, d }) }
+    }
+    o
+}
+
+@inline
+priv fn entre(c: red.Red, s: u64, w: red.Lejos, n: Aritmetica) -> f64 {
+    match n {
+        .Motor => w.d
+        .Navegador => std.f64.hypot(guarda(c.sx[w.s], n) - guarda(c.sx[s], n), guarda(c.sz[w.s], n) - guarda(c.sz[s], n))
+    }
+}
+
+/// `Red.trancar` como lo hace nucleo.js: trazado, frenazos y tiempos en Float32.
+pub fn trancar_navegador(mut c: red.Red, t: [red.Trancon]) {
+    let n: Aritmetica = .Navegador
+    for e in 0..c.el.len() {
+        c.extra[e] = if t.len() == 0 { 0.0 } else { guarda(estorbo(c, e, t), n) }
+    }
+    for p in 0..c.pats.len() {
+        let s = 0.0
+        for j in 1..c.pats[p].a.len() {
+            s += (c.pats[p].o[j] - c.pats[p].o[j - 1]) * (1.0 + c.extra[c.pats[p].e[j - 1]])
+            c.pats[p].a[j] = guarda(s, n)
+        }
+    }
+}
+
+priv fn estorbo(c: red.Red, e: u64, t: [red.Trancon]) -> f64 {
+    let n: Aritmetica = .Navegador
+    let a = c.e0[e]
+    let b = c.e0[e + 1]
+    let m = 0.0
+    for k in a..b {
+        let x = guarda(c.ex[k], n)
+        let z = guarda(c.ez[k], n)
+        let suma = 0.0
+        for q in t {
+            let dx = x - q.x
+            let dz = z - q.z
+            let d = dx * dx + dz * dz
+            if d > 5.0 { continue }
+            if q.dx != 0.0 || q.dz != 0.0 {
+                let i = std.num.min(k, b - 2)
+                let rx = guarda(c.ex[i + 1], n) - guarda(c.ex[i], n)
+                let rz = guarda(c.ez[i + 1], n) - guarda(c.ez[i], n)
+                if rx * q.dx + rz * q.dz < 0.7 * std.f64.hypot(rx, rz) { continue }
+            }
+            suma += (if q.f == 0.0 { 2.6 } else { q.f }) * std.f64.exp(-d / 0.5)
+        }
+        m += suma
+    }
+    m / (b - a).to_f64() * c.rutas[c.er[e]].sens
+}
+
+// ---------- RAPTOR ----------
+
+@derive(Copy)
+priv enum Paso {
+    Nada,
+    Caminar { min: f64, de: i64 },
+    Montar { p: u64, i: u64, de: u64, a: u64 },
+}
+
+@derive(Copy)
+priv struct Fin {
+    seg: f64
+    k: u64
+    s: u64
+}
+
+/// Primer viaje del patrón `p` que pasa por la parada `j` a partir de `l`.
+priv fn primero(c: red.Red, p: u64, j: u64, l: f64, n: Aritmetica) -> Option<u64> {
+    let a = c.pats[p].a[j]
+    let v = c.pats[p].v[c.dia]
+    let x = l - a * v.km
+    // en el navegador la hora se calcula en otro orden: se deja un segundo de holgura en la cota
+    let lo = v.desde(if n == .Motor { x } else { x - 1.0 })
+    while lo < v.s.len() && hora(v, lo, a, n) < l { lo += 1 }
+    if lo < v.s.len() { .Some(lo) } else { .None }
+}
+
+priv fn llegada(t: [f64], k: u64, a: [Anda], mut fin: Fin) -> bool {
+    let antes = fin.seg
+    for q in a {
+        let v = t[q.s] + q.seg
+        if v < fin.seg - 1.0 {
+            fin.seg = v
+            fin.k = k
+            fin.s = q.s
+        }
+    }
+    fin.seg < antes
+}
+
+/// Desde las paradas `de` saliendo a `seg` hasta las paradas `a`, con `rondas` buses como mucho.
+/// `veto[r]` descarta la ruta `r`; vacío no descarta nada. Con `a` vacío solo sirve `mejor`.
+pub fn buscar(c: red.Red, de: [Anda], seg: f64, a: [Anda], rondas: u64, veto: [bool], n: Aritmetica) -> Busqueda {
+    let ns = c.sx.len()
+    let mejor = Vec.filled(ns, INF)
+    let tau: Vec<Vec<f64>> = [Vec.filled(ns, INF)]
+    let pad: Vec<Vec<Paso>> = [Vec.filled(ns, Paso.Nada)]
+    let qj = Vec.filled(c.pats.len(), NADIE)
+    let est = Vec.filled(ns, false)
+    let marca: Vec<u64> = []
+    for q in de {
+        if seg + q.seg < mejor[q.s] {
+            let h = guarda(seg + q.seg, n)
+            mejor[q.s] = h
+            tau[0][q.s] = h
+            pad[0][q.s] = .Caminar { min: q.seg, de: -1 }
+            if !est[q.s] {
+                est[q.s] = true
+                marca.push(q.s)
+            }
+        }
+    }
+    let fin = Fin { seg: INF, k: 0, s: 0 }
+    let res: Vec<Fin> = []
+    let _ = llegada(tau[0], 0, a, mut fin)
+    let orden: Vec<u64> = []
+    let nueva: Vec<u64> = []
+    for k in 1..=rondas {
+        if marca.is_empty() { break }
+        let t = tau[k - 1].clone()
+        let pa = Vec.filled(ns, Paso.Nada)
+        orden.clear()
+        for s in marca {
+            est[s] = false
+            for x in c.pasa[s] {
+                if veto.len() > 0 && veto[c.pats[x.p].ruta] { continue }
+                if qj[x.p] == NADIE { orden.push(x.p) }
+                if x.j < qj[x.p] { qj[x.p] = x.j }
+            }
+        }
+        nueva.clear()
+        let mg = if k > 1 { 60.0 } else { 20.0 }
+        for p in orden {
+            let j0 = qj[p]
+            qj[p] = NADIE
+            let ruta = c.pats[p]
+            let v = ruta.v[c.dia]
+            if v.s.is_empty() { continue }
+            let vi: u64 = NADIE
+            let sube: u64 = 0
+            for j in j0..ruta.s.len() {
+                let s = ruta.s[j]
+                if vi != NADIE {
+                    let h = hora(v, vi, ruta.a[j], n)
+                    if h < std.f64.min(mejor[s], fin.seg) {
+                        let g = guarda(h, n)
+                        t[s] = g
+                        mejor[s] = g
+                        pa[s] = .Montar { p, i: vi, de: sube, a: j }
+                        if !est[s] {
+                            est[s] = true
+                            nueva.push(s)
+                        }
+                    }
+                }
+                let l = tau[k - 1][s] + mg
+                if l < INF && (vi == NADIE || l <= hora(v, vi, ruta.a[j], n)) {
+                    if primero(c, p, j, l, n) is .Some(x) {
+                        if vi == NADIE || hora(v, x, ruta.a[j], n) < hora(v, vi, ruta.a[j], n) {
+                            vi = x
+                            sube = j
+                        }
+                    }
+                }
+            }
+        }
+        // los transbordos a pie salen solo de las paradas a las que se llegó en bus
+        let en_bus = nueva.len()
+        for z in 0..en_bus {
+            let s = nueva[z]
+            for w in c.pie[s] {
+                let d = entre(c, s, w, n) * red.PIE
+                let h = t[s] + d
+                if pa[s] is .Montar { .. } && h < std.f64.min(mejor[w.s], fin.seg) {
+                    let g = guarda(h, n)
+                    t[w.s] = g
+                    mejor[w.s] = g
+                    pa[w.s] = .Caminar { min: d, de: s.to_i64() }
+                    if !est[w.s] {
+                        est[w.s] = true
+                        nueva.push(w.s)
+                    }
+                }
+            }
+        }
+        std.mem.swap(mut marca, mut nueva)
+        if llegada(t, k, a, mut fin) { res.push(Fin { seg: fin.seg, k: fin.k, s: fin.s }) }
+        tau.push(move t)
+        pad.push(move pa)
+    }
+    let viajes: Vec<Vec<Tramo>> = []
+    for f in res { viajes.push(camino(c, pad, a, f.k, f.s, n)) }
+    Busqueda { viajes, mejor }
+}
+
+/// Rehace un viaje desde su última parada hacia atrás.
+priv fn camino(c: red.Red, pad: Vec<Vec<Paso>>, a: [Anda], k: u64, s: u64, n: Aritmetica) -> Vec<Tramo> {
+    let o: Vec<Tramo> = []
+    let w = 0.0
+    for q in a {
+        if q.s == s { w = q.seg }
+    }
+    if w > 1.0 { o.push(.Pie { seg: w, de: s.to_i64(), a: -2 }) }
+    let r = k
+    let x = s
+    for _ in 0..30u64 {
+        while r > 0 && pad[r][x] is .Nada { r -= 1 }
+        match pad[r][x] {
+            .Nada => break
+            .Caminar { min, de } => {
+                if min > 1.0 { o.push(.Pie { seg: min, de, a: x.to_i64() }) }
+                if de < 0 { break }
+                x = de.to_u64()
+            }
+            .Montar { p, i, de, a: baja } => {
+                let ruta = c.pats[p]
+                let v = ruta.v[c.dia]
+                o.push(.Bus { p, i, de, a: baja, sale: hora(v, i, ruta.a[de], n), llega: hora(v, i, ruta.a[baja], n) })
+                x = ruta.s[de]
+                if r == 0 { break }
+                r -= 1
+            }
+        }
+    }
+    let m = o.len()
+    for i in 0..m / 2 {
+        let t = o[i]
+        o[i] = o[m - 1 - i]
+        o[m - 1 - i] = t
+    }
+    o
+}
+
+/// Paradas a pie desde un punto; si no hay ninguna a `r0` km, abre el radio hasta unos 4 km.
+pub fn accesos(c: red.Red, x: f64, z: f64, r0: f64, n: Aritmetica) -> Vec<Anda> {
+    let q = cerca(c, x, z, r0, n)
+    let r = r0
+    while q.is_empty() && r < 4.0 {
+        q = cerca(c, x, z, r * 1.7, n)
+        r *= 1.7
+    }
+    let o = Vec.with_capacity<Anda>(q.len())
+    for w in q { o.push(Anda { s: w.s, seg: w.d * red.PIE }) }
+    o
+}
+
+// ---------- viajes simulados ----------
+
+/// El generador mulberry32 de la app.
+@derive(Copy)
+priv struct Azar {
+    a: u32
+}
+
+@overflow(wrap)
+priv fn Azar.sig(mut r: Azar) -> f64 {
+    r.a = r.a + 0x6D2B79F5
+    let a = r.a
+    let t = (a ^ (a >> 15)) * (1 | a)
+    t = (t + (t ^ (t >> 7)) * (61 | t)) ^ t
+    (t ^ (t >> 14)).to_f64() / 4294967296.0
+}
+
+priv fn Azar.nor(mut r: Azar) -> f64 {
+    let a = std.f64.sqrt(-2.0 * std.f64.ln(1.0 - r.sig()))
+    a * std.f64.cos(6.28318 * r.sig())
+}
+
+/// Lo que de un tramo en bus no cambia entre un viaje simulado y otro.
+@derive(Copy)
+priv struct Previo {
+    des: f64
+    sigma: f64
+}
+
+priv fn previo(c: red.Red, t: Tramo) -> Previo {
+    let .Bus { p, de, a, .. } = t else { return Previo { des: 0.0, sigma: 0.0 } }
+    let ruta = c.pats[p]
+    let ex = 0.0
+    for j in de..a { ex += c.extra[ruta.e[j]] }
+    ex /= std.num.max(a - de, 1u64).to_f64()
+    let sin_carril = c.rutas[ruta.ruta].sens > 0.9
+    Previo {
+        des: 60.0 + 130.0 * std.f64.min(ex, 1.5) + if sin_carril { 100.0 } else { 20.0 },
+        sigma: 0.045 + 0.09 * std.f64.min(ex, 1.5) + if sin_carril { 0.05 } else { 0.0 },
+    }
+}
+
+/// 300 viajes con retrasos supuestos: en cuántos segundos terminan 1, 5 y 9 de cada 10.
+pub fn predecir(c: red.Red, tramos: [Tramo], seg: f64, n: Aritmetica) -> (f64, f64, f64) {
+    let antes = Vec.with_capacity<Previo>(tramos.len())
+    for q in tramos { antes.push(previo(c, q)) }
+    let r = Azar { a: 11 }
+    let todos = Vec.with_capacity<f64>(300)
+    for _ in 0..300u64 {
+        let t = seg
+        let dia = r.nor() * 0.5
+        for z in 0..tramos.len() {
+            match tramos[z] {
+                .Pie { seg: w, .. } => { t += w * (0.88 + 0.24 * r.sig()) }
+                .Bus { p, i, de, a, .. } => {
+                    let ruta = c.pats[p]
+                    let v = ruta.v[c.dia]
+                    let sube = ruta.a[de]
+                    let des = antes[z].des
+                    let i2 = i
+                    while i2 > 0 && hora(v, i2 - 1, sube, n) > t - 60.0 { i2 -= 1 }
+                    let hay = false
+                    while i2 < v.s.len() && i2 < i + 12 {
+                        let s = hora(v, i2, sube, n) + 25.0 + dia * des + r.nor() * des
+                        if s >= t {
+                            t = s
+                            hay = true
+                            break
+                        }
+                        i2 += 1
+                    }
+                    if !hay { t += 900.0 }
+                    let u = std.num.min(i2, v.k.len() - 1)
+                    let viaje = match n {
+                        .Motor => (ruta.a[a] - sube) * v.k[u]
+                        .Navegador => (ruta.a[a] - sube) * std.f64.round(v.k[u] * 100.0) / 100.0
+                    }
+                    t += viaje * std.f64.exp(antes[z].sigma * (dia + r.nor() * 0.85))
+                }
+            }
+        }
+        todos.push(t - seg)
+    }
+    std.slice.sort_f64(mut todos.items.slice_mut(0, todos.len()))
+    (todos[30], todos[150], todos[270])
+}
+
+// ---------- opciones ----------
+
+priv struct Directa {
+    ruta: u64 // una ruta que lleva su código, para no repetirlo
+    val: f64
+    w: f64
+    w2: f64
+    s: u64
+    s2: u64
+    p: u64
+    q: u64
+    i: u64
+    j: u64
+    sale: f64
+    llega: f64
+}
+
+priv fn mismo_codigo(c: red.Red, x: u64, y: u64) -> bool { x == y || c.rutas[x].codigo == c.rutas[y].codigo }
+
+/// Todo bus que pase a menos de 1,6 km de A y 1,2 km de B, aunque otra combinación llegue antes.
+priv fn directas(c: red.Red, a: red.Xz, b: red.Xz, seg: f64) -> Vec<Vec<Tramo>> {
+    let ns = c.sx.len()
+    let lo = cerca(c, a.x, a.z, 1.6, .Motor)
+    let de = Vec.filled(ns, -1.0f64)
+    for q in lo { de[q.s] = q.d * red.PIE }
+    let ha = Vec.filled(ns, -1.0f64)
+    for q in cerca(c, b.x, b.z, 1.2, .Motor) { ha[q.s] = q.d * red.PIE }
+    let visto = Vec.filled(c.pats.len(), false)
+    let r: Vec<Directa> = []
+    let sub: Vec<u64> = []
+    for cerquita in lo {
+        for x in c.pasa[cerquita.s] {
+            let p = x.p
+            if visto[p] { continue }
+            visto[p] = true
+            let ruta = c.pats[p]
+            let vi = ruta.v[c.dia]
+            if vi.s.is_empty() { continue }
+            sub.clear()
+            for j in 0..ruta.s.len() {
+                let s2 = ruta.s[j]
+                if ha[s2] >= 0.0 {
+                    let w2 = ha[s2]
+                    for i in sub {
+                        let s = ruta.s[i]
+                        let w = de[s]
+                        let desde = seg + w + 20.0
+                        for q in vi.desde(desde - ruta.a[i] * vi.km)..vi.s.len() {
+                            let t = vi.hora(q, ruta.a[i])
+                            if t < desde { continue }
+                            let llega = vi.hora(q, ruta.a[j])
+                            let val = llega + w2 + (w + w2) * 0.5
+                            let k = r.len()
+                            for z in 0..r.len() {
+                                if mismo_codigo(c, r[z].ruta, ruta.ruta) {
+                                    k = z
+                                    break
+                                }
+                            }
+                            if t - desde < 3600.0 && (k == r.len() || val < r[k].val) {
+                                let d = Directa { ruta: ruta.ruta, val, w, w2, s, s2, p, q, i, j, sale: t, llega }
+                                if k == r.len() { r.push(move d) } else { r[k] = move d }
+                            }
+                            break
+                        }
+                    }
+                }
+                if de[s2] >= 0.0 {
+                    sub.push(j)
+                    if sub.len() > 6 {
+                        sub.sort_by { (x: u64, y: u64) -> Ordering => orden(de[ruta.s[x]], de[ruta.s[y]]) }
+                        sub.truncate(6)
+                    }
+                }
+            }
+        }
+    }
+    r.sort_by { (x: Directa, y: Directa) -> Ordering => orden(x.val, y.val) }
+    let o: Vec<Vec<Tramo>> = []
+    for z in 0..std.num.min(r.len(), 4u64) {
+        let d = r[z]
+        let t: Vec<Tramo> = []
+        if d.w > 1.0 { t.push(.Pie { seg: d.w, de: -1, a: d.s.to_i64() }) }
+        t.push(.Bus { p: d.p, i: d.q, de: d.i, a: d.j, sale: d.sale, llega: d.llega })
+        if d.w2 > 1.0 { t.push(.Pie { seg: d.w2, de: d.s2.to_i64(), a: -2 }) }
+        o.push(move t)
+    }
+    o
+}
+
+@inline
+priv fn orden(x: f64, y: f64) -> Ordering { if x < y { .Less } else if x > y { .Greater } else { .Equal } }
+
+priv fn a_pie(t: [Tramo]) -> f64 {
+    let s = 0.0
+    for q in t {
+        if q is .Pie { seg, .. } { s += seg }
+    }
+    s
+}
+
+/// Incomodidad en segundos: cada transbordo cuesta 5 min y caminar pesa la mitad más.
+priv fn incomodidad(o: Opcion) -> f64 { o.p50 + (std.num.max(o.buses, 1u64) - 1).to_f64() * 300.0 + a_pie(o.tramos) * 0.5 }
+
+/// La ruta del tramo en bus más largo: con eso se sabe si dos opciones se parecen.
+priv fn principal(c: red.Red, t: [Tramo]) -> u64 {
+    let dura = -std.f64.MAX
+    let ruta = NADIE
+    for q in t {
+        if q is .Bus { p, sale, llega, .. } && llega - sale > dura {
+            dura = llega - sale
+            ruta = c.pats[p].ruta
+        }
+    }
+    ruta
+}
+
+priv struct Junto {
+    sal: Vec<Opcion>
+    vistas: Set<str>
+}
+
+priv fn nueva_opcion(move tramos: Vec<Tramo>, buses: u64) -> Opcion {
+    Opcion { tramos, buses, p10: 0.0, p50: 0.0, p90: 0.0, pena: 0.0, rapida: false, segura: false, directa: false, comoda: false }
+}
+
+/// Agrega los viajes cuya secuencia de rutas no se había visto. Devuelve la ruta principal del último con bus.
+priv fn meter(c: red.Red, mut j: Junto, move l: Vec<Vec<Tramo>>) -> Option<u64> {
+    let u: Option<u64> = .None
+    for t in move l {
+        let clave = ""
+        let buses: u64 = 0
+        for q in t {
+            if q is .Bus { p, .. } {
+                if buses > 0 { clave.push(">") }
+                clave.push(c.codigo(p))
+                buses += 1
+            }
+        }
+        if buses == 0 { continue }
+        u = .Some(principal(c, t))
+        if j.vistas.insert(move clave) { j.sal.push(nueva_opcion(move t, buses)) }
+    }
+    u
+}
+
+priv fn iguales(x: [Tramo], y: [Tramo]) -> bool {
+    if x.len() != y.len() { return false }
+    for i in 0..x.len() {
+        let igual = match (x[i], y[i]) {
+            (.Pie { seg, de, a }, .Pie { seg: s2, de: d2, a: a2 }) => seg == s2 && de == d2 && a == a2
+            (.Bus { p, i: v, de, a, sale, llega }, .Bus { p: p2, i: v2, de: d2, a: a2, sale: s2, llega: l2 }) => p == p2 && v == v2 && de == d2 && a == a2 && sale == s2 && llega == l2
+            _ => false
+        }
+        if !igual { return false }
+    }
+    true
+}
+
+priv fn copia(o: Opcion) -> Opcion {
+    Opcion { tramos: o.tramos.clone(), buses: o.buses, p10: o.p10, p50: o.p50, p90: o.p90, pena: o.pena, rapida: o.rapida, segura: o.segura, directa: o.directa, comoda: o.comoda }
+}
+
+priv fn marcar(mut l: Vec<Opcion>) {
+    if l.is_empty() { return }
+    let r: u64 = 0
+    let s: u64 = 0
+    let d: u64 = 0
+    for i in 1..l.len() {
+        if l[i].p50 < l[r].p50 { r = i }
+        if l[i].p90 < l[s].p90 { s = i }
+        if l[i].buses.to_f64() * 1000000.0 + l[i].p50 < l[d].buses.to_f64() * 1000000.0 + l[d].p50 { d = i }
+    }
+    l[r].rapida = true
+    l[s].segura = true
+    let menos = l[d].buses
+    for i in 0..l.len() {
+        if l[i].buses > menos {
+            l[d].directa = true
+            break
+        }
+    }
+    l[0].comoda = true
+}
+
+/// Hasta `n` maneras de ir de A a B saliendo a `seg`, de la más cómoda a la menos.
+pub fn opciones(c: red.Red, a: red.Xz, b: red.Xz, seg: f64, n: u64) -> Vec<Opcion> {
+    let motor: Aritmetica = .Motor
+    let recto = std.f64.hypot(a.x - b.x, a.z - b.z)
+    let r = std.f64.min(1.3, std.f64.max(0.75, recto * 0.4))
+    let de = accesos(c, a.x, a.z, r, motor)
+    let ha = accesos(c, b.x, b.z, std.f64.min(r, 1.0), motor)
+    let j = Junto { sal: [], vistas: Set.new() }
+    let _ = meter(c, mut j, directas(c, a, b, seg))
+    let veto = Vec.filled(c.rutas.len(), false)
+    let u = meter(c, mut j, move buscar(c, de, seg, ha, 4, veto, motor).viajes)
+    for _ in 0..5u64 {
+        let .Some(x) = u else { break }
+        if x < veto.len() { veto[x] = true }
+        u = meter(c, mut j, move buscar(c, de, seg, ha, 4, veto, motor).viajes)
+    }
+    let libre: Vec<bool> = []
+    let _ = meter(c, mut j, move buscar(c, de, seg, ha, 2, libre, motor).viajes)
+    let sal = std.mem.take(mut j.sal)
+    for i in 0..sal.len() {
+        let (p10, p50, p90) = predecir(c, sal[i].tramos, seg, motor)
+        sal[i].p10 = p10
+        sal[i].p50 = p50
+        sal[i].p90 = p90
+        sal[i].pena = incomodidad(sal[i])
+    }
+    if recto < 2.2 {
+        let w = recto * red.PIE
+        let o = nueva_opcion([Tramo.Pie { seg: w, de: -1, a: -2 }], 0)
+        o.p10 = w * 0.9
+        o.p50 = w
+        o.p90 = w * 1.12
+        o.pena = incomodidad(o)
+        sal.push(move o)
+    }
+    escoger(c, sal, n)
+}
+
+/// De las que se parecen mucho (misma ruta principal y casi el mismo tiempo) deja la mejor,
+/// y nunca pierde la más rápida.
+priv fn escoger(c: red.Red, move sal: Vec<Opcion>, n: u64) -> Vec<Opcion> {
+    let l: Vec<Opcion> = []
+    // con n = 0 el motor en Rust entra en pánico y nucleo.js devuelve vacío
+    if sal.is_empty() || n == 0 { return l }
+    sal.sort_by { (x: Opcion, y: Opcion) -> Ordering => orden(x.pena, y.pena) }
+    let mejor = INF
+    let rap: u64 = 0
+    for i in 0..sal.len() {
+        mejor = std.f64.min(mejor, sal[i].p50)
+        if sal[i].p50 < sal[rap].p50 { rap = i }
+    }
+    let ruta = Vec.with_capacity<u64>(sal.len())
+    for i in 0..sal.len() { ruta.push(principal(c, sal[i].tramos)) }
+    let puestas: Vec<u64> = []
+    for i in 0..sal.len() {
+        if sal[i].p50 > mejor * 1.6 + 420.0 { continue }
+        let repetida = false
+        if sal[i].buses > 0 {
+            for q in puestas {
+                if sal[q].buses > 0 && ruta[q] == ruta[i] && sal[q].p50 <= sal[i].p50 + 240.0 { repetida = true }
+            }
+        }
+        if !repetida && puestas.len() < n { puestas.push(i) }
+    }
+    let esta = false
+    for q in puestas {
+        if iguales(sal[q].tramos, sal[rap].tramos) { esta = true }
+    }
+    for q in puestas { l.push(copia(sal[q])) }
+    if !esta {
+        let donde = NADIE
+        for k in 0..puestas.len() {
+            let q = puestas[k]
+            if sal[q].buses > 0 && sal[rap].buses > 0 && ruta[q] == ruta[rap] {
+                donde = k
+                break
+            }
+        }
+        // con tiempos infinitos la lista puede quedar vacía: el motor en Rust entra en pánico aquí
+        if l.is_empty() { l.push(copia(sal[rap])) } else {
+            let k = if donde == NADIE { l.len() - 1 } else { donde }
+            l[k] = copia(sal[rap])
+        }
+        l.sort_by { (x: Opcion, y: Opcion) -> Ordering => orden(x.pena, y.pena) }
+    }
+    marcar(mut l)
+    l
+}
+
+// ---------- con una ruta pedida ----------
+
+@derive(Copy)
+priv struct Llegada {
+    x: u64
+    t: f64
+    p: u64
+    i: u64
+    j: u64
+    q: u64
+}
+
+/// A qué paradas, y a qué hora, deja cada bus de las rutas pedidas saliendo desde las horas `t`.
+priv fn bajadas(c: red.Red, t: [f64], margen: f64, es: red.Ruta -> bool, mut donde: Vec<u64>) -> Vec<Llegada> {
+    let n: Aritmetica = .Navegador
+    let o: Vec<Llegada> = []
+    for r in 0..c.rutas.len() {
+        if !es(c.rutas[r]) { continue }
+        for p in c.rutas[r].pats {
+            let ruta = c.pats[p]
+            let v = ruta.v[c.dia]
+            let q = NADIE
+            let i: u64 = 0
+            for j in 0..ruta.s.len() {
+                let x = ruta.s[j]
+                if q != NADIE {
+                    let h = hora(v, q, ruta.a[j], n)
+                    let ya = donde[x]
+                    let nueva = Llegada { x, t: h, p, i, j, q }
+                    if ya == NADIE {
+                        donde[x] = o.len()
+                        o.push(nueva)
+                    } else if h < o[ya].t {
+                        o[ya] = nueva
+                    }
+                }
+                let t0 = t[x] + margen
+                if t0 < 100000000.0 && primero(c, p, j, t0, n) is .Some(k) {
+                    if q == NADIE || v.s[k] < v.s[q] {
+                        q = k
+                        i = j
+                    }
+                }
+            }
+        }
+    }
+    o
+}
+
+/// La mejor manera de llegar usando una ruta que cumpla `es`: hasta ese bus con cualquier
+/// combinación y desde él hasta B. Sigue a nucleo.js: los trancones van con `trancar_navegador`.
+pub fn con(c: red.Red, a: red.Xz, b: red.Xz, seg: f64, es: red.Ruta -> bool) -> Option<Opcion> {
+    let n: Aritmetica = .Navegador
+    let ns = c.sx.len()
+    let pie = accesos(c, a.x, a.z, 1.3, n)
+    let ha = accesos(c, b.x, b.z, 1.0, n)
+    let t1 = Vec.filled(ns, INF)
+    for q in pie { t1[q.s] = guarda(seg + q.seg, n) }
+    let libre: Vec<bool> = []
+    let nadie: Vec<Anda> = []
+    let en_bus = buscar(c, pie, seg, nadie, 1, libre, n).mejor
+    let donde = Vec.filled(ns, NADIE)
+    let mejor: Option<Opcion> = .None
+    for vuelta in 0..2u64 {
+        donde.clear()
+        for _ in 0..ns { donde.push(NADIE) }
+        let lle = if vuelta == 0 { bajadas(c, t1, 20.0, es, mut donde) } else { bajadas(c, en_bus, 60.0, es, mut donde) }
+        if lle.is_empty() { continue }
+        let salidas = Vec.with_capacity<Anda>(lle.len())
+        for q in lle { salidas.push(Anda { s: q.x, seg: q.t - seg }) }
+        let resto = buscar(c, salidas, seg, ha, 2, libre, n).viajes
+        for q in ha {
+            if donde[q.s] == NADIE { continue }
+            resto.push([Tramo.Pie { seg: lle[donde[q.s]].t - seg, de: -1, a: q.s.to_i64() }, Tramo.Pie { seg: q.seg, de: q.s.to_i64(), a: -2 }])
+        }
+        for z in 0..resto.len() {
+            if resto[z].is_empty() { continue }
+            let .Pie { de, a: en, .. } = resto[z][0] else { continue }
+            if de != -1 || en < 0 || donde[en.to_u64()] == NADIE { continue }
+            let o = lle[donde[en.to_u64()]]
+            if armar(c, pie, t1, seg, o, resto[z]) is .Some(x) {
+                let gana = if mejor is .Some(m) { x.pena < m.pena } else { true }
+                if gana { mejor = .Some(move x) }
+            }
+        }
+    }
+    let .Some(m) = move mejor else { return .None }
+    if m.p50 < 4.0 * 3600.0 { .Some(move m) } else { .None }
+}
+
+/// Junta el camino hasta el bus pedido, ese bus y lo que sigue.
+priv fn armar(c: red.Red, pie: [Anda], t1: [f64], seg: f64, o: Llegada, luego: [Tramo]) -> Option<Opcion> {
+    let n: Aritmetica = .Navegador
+    let ruta = c.pats[o.p]
+    if ruta.a[o.j] - ruta.a[o.i] < 240.0 { return .None }
+    let s = ruta.s[o.i]
+    let v = ruta.v[c.dia]
+    // aquí nucleo.js divide el byte antes de multiplicar, al revés que en el resto
+    let sale = v.s[o.q] + ruta.a[o.i] * v.k[o.q]
+    let andando = -1.0
+    for q in pie {
+        if q.s == s {
+            andando = q.seg
+            break
+        }
+    }
+    let t: Vec<Tramo> = []
+    if andando >= 0.0 && t1[s] <= sale {
+        t.push(.Pie { seg: andando, de: -1, a: s.to_i64() })
+    } else {
+        let libre: Vec<bool> = []
+        let meta: Vec<Anda> = [Anda { s, seg: 0.0 }]
+        let b = buscar(c, pie, seg, meta, 1, libre, n).viajes
+        if b.is_empty() { return .None }
+        for q in b[b.len() - 1] { t.push(q) }
+    }
+    t.push(.Bus { p: o.p, i: o.q, de: o.i, a: o.j, sale, llega: o.t })
+    for i in 1..luego.len() { t.push(luego[i]) }
+    let limpio: Vec<Tramo> = []
+    let buses: u64 = 0
+    for q in t {
+        let sirve = match q {
+            .Bus { .. } => { buses += 1; true }
+            .Pie { seg: w, .. } => w > 1.0
+        }
+        if sirve { limpio.push(q) }
+    }
+    let (p10, p50, p90) = predecir(c, limpio, seg, n)
+    let x = nueva_opcion(move limpio, buses)
+    x.p10 = p10
+    x.p50 = p50
+    x.p90 = p90
+    x.pena = incomodidad(x)
+    .Some(move x)
+}
+
+// ---------- punto de encuentro ----------
+
+/// A dónde llegan todos con el menor tiempo para quien más se demora. Solo lugares a menos de 3 h
+/// de todos. Sigue a nucleo.js: los trancones van con `trancar_navegador`.
+pub fn encuentro(c: red.Red, gente: [red.Xz], seg: f64, lugares: [red.Xz]) -> Vec<Junta> {
+    let n: Aritmetica = .Navegador
+    if gente.len() == 0 { return [] }
+    let libre: Vec<bool> = []
+    let nadie: Vec<Anda> = []
+    let m: Vec<Vec<f64>> = []
+    for g in gente { m.push(move buscar(c, accesos(c, g.x, g.z, 0.75, n), seg, nadie, 3, libre, n).mejor) }
+    let o: Vec<Junta> = []
+    for k in 0..lugares.len() {
+        let l = lugares[k]
+        let ac = cerca(c, l.x, l.z, 0.9, n)
+        let t = Vec.with_capacity<f64>(gente.len())
+        let max = -std.f64.MAX
+        let sum = 0.0
+        for i in 0..gente.len() {
+            let v = std.f64.hypot(gente[i].x - l.x, gente[i].z - l.z) * red.PIE
+            for q in ac { v = std.f64.min(v, m[i][q.s] - seg + q.d * red.PIE) }
+            t.push(v)
+            max = std.f64.max(max, v)
+            sum += v
+        }
+        if max < 3.0 * 3600.0 { o.push(Junta { l: k, t, max, sum }) }
+    }
+    let mitad = gente.len().to_f64()
+    o.sort_by { (x: Junta, y: Junta) -> Ordering => orden(x.max + x.sum / mitad * 0.5, y.max + y.sum / mitad * 0.5) }
+    o
+}

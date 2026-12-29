@@ -1,0 +1,6 @@
+/// Semáforos: fases, cuáles encuentra un bus en su camino y a qué velocidad va para llegar a su hora.
+Package {
+    name: "semaforos"
+    caps: []
+    test_caps: [.Fs]
+}

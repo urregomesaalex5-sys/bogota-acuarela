@@ -1,0 +1,364 @@
+// Desvíos de TransMilenio: se ubican por los paraderos que nombra cada alerta y se juntan por sector.
+namespace novedades
+
+/// Un campo venía con un tipo que el original no aguanta: se pierde toda esa fuente.
+@derive(Copy)
+pub struct Ilegible {}
+
+pub struct PatTransmilenio {
+    codigo: Re
+    guiones: Re
+    mayo: Re
+    cierre: Re
+    obra: Re
+    protesta: Re
+    accidente: Re
+    patio: Re
+    barrio: Re
+    parque: Re
+    avenida: Re
+    residencial: Re
+}
+
+pub fn PatTransmilenio.new() -> PatTransmilenio fails { regex.Refused } {
+    PatTransmilenio {
+        codigo: re(r"(?-u:\b)[A-Z]{1,2}[0-9]{1,3}[A-Z]?(?-u:\b)")?,
+        guiones: re(r"^[0-9]+-[0-9]+\z")?,
+        mayo: re(r"(?i)(?-u:\b)(?:1\s*)?(?:era|primera|1ra) de mayo")?,
+        cierre: re(r"cierre")?,
+        obra: re(r"obra")?,
+        protesta: re(r"manifest|marcha|bloqueo")?,
+        accidente: re(r"accident|siniest|choque")?,
+        patio: re(r"patio|salida de la y(?-u:\b)")?,
+        barrio: re(r"^Br\.\s*")?,
+        parque: re(r"^Pq\.\s*")?,
+        avenida: re(r"^AV\.?\s")?,
+        residencial: re(r"(?-u:\b)Res(?-u:\b)\.?")?,
+    }
+}
+
+priv struct Alerta {
+    tipo: str
+    p: Option<red.Xz>
+    q: Option<red.Xz>
+    dud: bool
+    nom: Vec<str>
+    /// Los nombres ordenados, para saber si dos alertas hablan de los mismos paraderos.
+    par: str
+    via: str
+    patio: bool
+    rutas: Vec<std.json.Value>
+    ini: Option<i64>
+    url: str
+}
+
+// Separa "Calle80Norte": un número pegado a una palabra.
+priv fn despegar(s: str) -> str {
+    let o = std.bytes.Bytes.with_capacity(s.len() + 4)
+    let letras: u64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let letra = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+        let digito = c >= '0' && c <= '9'
+        if digito && letras >= 3 { o.push_byte(' ') }
+        if letra && letras == 0 && i > 0 && s.byte(i - 1) >= '0' && s.byte(i - 1) <= '9' && i + 2 < s.len() {
+            let tres = [s.byte(i + 1), s.byte(i + 2)].all { d => (d >= 'a' && d <= 'z') || (d >= 'A' && d <= 'Z') }
+            if tres { o.push_byte(' ') }
+        }
+        letras = if letra { letras + 1 } else { 0 }
+        o.push_bytes([c])
+    }
+    o.into_str_lossy()
+}
+
+priv fn Lector.alerta(l: Lector, a: std.json.Value, cuando: i64) -> Option<Alerta> fails { Ilegible } {
+    let p = l.pt
+    if a.is_null() { fail Ilegible {} }
+    let periodos = elementos(campo(a, "active_periods"))
+    let per = if periodos.len() > 0 { periodos[0].clone() } else { std.json.Value.Null }
+    let ini = fecha_de(campo(per, "start"))
+    let fin = fecha_de(campo(per, "end"))
+    if ini is .Some(t) && t > cuando + HORA { return .None }           // aún no empieza
+    if fin is .Some(t) && t != 0 && cuando - t > 12 * HORA { return .None } // rezago viejo
+    let cab = limpio(texto_de(campo(a, "header")), 120)
+    let b = bajo(cab)
+    let desc_v = campo(a, "description")
+    let desc = if cierto(desc_v) { texto_de(desc_v) } else { "" }.split("\\")
+    let paradas = campo(a, "stops")
+    if cierto(paradas) && !paradas.is_array() { fail Ilegible {} }
+    let noms: Vec<str> = []
+    let ps: Vec<Vec<red.Xz>> = []
+    for s in elementos(paradas) {
+        if s.is_null() { fail Ilegible {} }
+        let n = limpio(texto_de(campo(s, "name")), 80)
+        if p.guiones.es(n) {
+            for z in desc {
+                if z.contains(n) {
+                    let partes = z.split("_")
+                    n = limpio(partes[0], 0)
+                    break
+                }
+            }
+        }
+        ps.push(l.tablas.paraderos(n))
+        noms.push(n)
+    }
+    let de: Option<red.Xz> = .None
+    let hasta: Option<red.Xz> = .None
+    if ps.len() > 1 {
+        // entre homónimos, la pareja más cercana
+        let corta = 0.0
+        for u in ps[0] {
+            for v in ps[1] {
+                if de.is_none() || dist(u, v) < corta {
+                    corta = dist(u, v)
+                    de = .Some(u)
+                    hasta = .Some(v)
+                }
+            }
+        }
+    }
+    if de.is_none() {
+        let s = if ps.len() > 0 && ps[0].len() > 0 { 0u64 } else { 1u64 }
+        if s < ps.len() && ps[s].len() == 1 { de = .Some(ps[s][0]) }
+    }
+    let dud = hasta.is_none()
+    if de is .Some(u) && hasta is .Some(v) && dist(u, v) > 3.5 {
+        de = .None
+        hasta = .None
+    }
+    let tipo: str = if p.cierre.es(b) {
+        "cierre"
+    } else if p.obra.es(b) {
+        "obra"
+    } else if p.protesta.es(b) {
+        "manifestacion"
+    } else if p.accidente.es(b) {
+        "accidente"
+    } else {
+        "desvio"
+    }.clone()
+    let dicho = p.mayo.cambiar(despegar(cab), "Av. Primero de Mayo", false)
+    let vias = l.sitios.menciones(dicho)
+    let via: str = if vias.len() > 0 { vias[0].etiqueta.clone() } else { "" }
+    let nom: Vec<str> = []
+    for n in noms {
+        if !nom.contains(n) { nom.push(n.clone()) }
+    }
+    let orden: Vec<str> = []
+    for n in nom { orden.push(n.clone()) }
+    orden.sort()
+    let q: Option<red.Xz> = .None
+    if de is .Some(u) && hasta is .Some(v) && dist(u, v) > 0.03 { q = .Some(v) }
+    let rutas_v = campo(a, "routes")
+    if cierto(rutas_v) && !rutas_v.is_array() { fail Ilegible {} }
+    for r in elementos(rutas_v) {
+        if r.is_null() { fail Ilegible {} }
+    }
+    let url = url_segura(texto_de(campo(a, "url"))) ?? "https://www.transmilenio.gov.co/"
+    .Some(Alerta { tipo, p: de, q, dud, par: std.text.join(orden, ","), nom, via, patio: p.patio.es(b), rutas: elementos(rutas_v), ini, url })
+}
+
+priv fn medio_de(a: Alerta, p: red.Xz) -> red.Xz {
+    match a.q {
+        .Some(q) => red.Xz { x: (p.x + q.x) / 2.0, z: (p.z + q.z) / 2.0 }
+        .None => p
+    }
+}
+
+priv fn juntas(a: Alerta, b: Alerta) -> bool {
+    if a.par == b.par { return true }
+    let (.Some(pa), .Some(pb)) = (a.p, b.p) else { return false }
+    let d = dist(medio_de(a, pa), medio_de(b, pb))
+    (a.via == b.via && d < 0.6) || (!a.via.is_empty() && a.via == b.via && d < 3.0) || (a.nom.any { n => b.nom.contains(n) } && d < 1.5)
+}
+
+priv fn agrupar(l: [Alerta]) -> Vec<Vec<u64>> {
+    let grupos: Vec<Vec<u64>> = []
+    for i in 0..l.len() {
+        let tocan: Vec<u64> = []
+        for k in 0..grupos.len() {
+            for y in grupos[k] {
+                if juntas(l[y], l[i]) {
+                    tocan.push(k)
+                    break
+                }
+            }
+        }
+        if tocan.len() == 0 {
+            grupos.push([i])
+            continue
+        }
+        let primero = tocan[0]
+        grupos[primero].push(i)
+        // de atrás hacia adelante para no correr los índices; se unen en orden
+        let unidos: Vec<u64> = []
+        for k in 1..tocan.len() {
+            for y in grupos[tocan[k]] { unidos.push(y) }
+        }
+        let n = tocan.len()
+        while n > 1 {
+            n -= 1
+            let _ = grupos.remove(tocan[n]) ?? []
+        }
+        for y in unidos { grupos[primero].push(y) }
+    }
+    grupos
+}
+
+priv fn sin_repetir(l: [str]) -> Vec<str> {
+    let o: Vec<str> = []
+    for s in l {
+        if !s.is_empty() && !o.contains(s) { o.push(s.clone()) }
+    }
+    o
+}
+
+// "K542 Est. Modelia || G542 Metrovivienda" son dos códigos.
+priv fn PatTransmilenio.codigos(p: PatTransmilenio, r: std.json.Value) -> Vec<str> {
+    let c = limpio(texto_de(campo(r, "route_code")), 12)
+    let nombre_v = campo(r, "route_name")
+    let nombre = if cierto(nombre_v) { texto_de(nombre_v) } else { "" }
+    let n: Vec<str> = []
+    for m in p.codigo.todos(nombre) { n.push(trozo(nombre, m.ini, m.fin)) }
+    if n.len() > 0 && largo(c) > 4 {
+        let todos = n.all { k =>
+            let i: u64 = 0
+            while i < k.len() && !(k.byte(i) >= '0' && k.byte(i) <= '9') { i += 1 }
+            c.ends_with(k[i..k.len()].clone())
+        }
+        if todos { return sin_repetir(n) }
+    }
+    [c]
+}
+
+priv fn PatTransmilenio.paradero(p: PatTransmilenio, n: str) -> str {
+    let a = p.barrio.cambiar(n, "barrio ", false)
+    let b = p.parque.cambiar(a, "parque ", false)
+    let c = p.avenida.cambiar(b, "Av. ", false)
+    limpio(p.residencial.cambiar(c, "residencial", false), 45)
+}
+
+priv fn gravedad(t: str) -> u64 {
+    match t {
+        "accidente" => 0
+        "manifestacion" => 1
+        "cierre" => 2
+        "obra" => 3
+        _ => 4
+    }
+}
+
+// El orden del original: primero las del tipo del grupo, luego las con tramo, luego las más nuevas.
+priv fn antes(a: Alerta, b: Alerta, tipo: str) -> Ordering {
+    let ta: i64 = if a.tipo == tipo { 1 } else { 0 }
+    let tb: i64 = if b.tipo == tipo { 1 } else { 0 }
+    if ta != tb { return tb.cmp(ta) }
+    let qa: i64 = if a.q.is_some() { 1 } else { 0 }
+    let qb: i64 = if b.q.is_some() { 1 } else { 0 }
+    if qa != qb { return qb.cmp(qa) }
+    if a.ini is .Some(x) && b.ini is .Some(y) { return y.cmp(x) }
+    Ordering.Equal
+}
+
+priv fn Lector.desvio(l: Lector, todas: [Alerta], g: [u64], cuando: i64) -> Item {
+    let p = l.pt
+    let tipo: str = "desvio"
+    for i in g {
+        if gravedad(todas[i].tipo) < gravedad(tipo) { tipo = todas[i].tipo.clone() }
+    }
+    let base = g[0]
+    let elegida = false
+    for i in g {
+        if todas[i].p.is_none() { continue }
+        if !elegida || antes(todas[i], todas[base], tipo) == Ordering.Less {
+            base = i
+            elegida = true
+        }
+    }
+    let codigos: Vec<str> = []
+    let visibles: Vec<str> = []
+    let via: str = ""
+    let h: i64 = std.i64.MIN
+    let todo_patio = true
+    for i in g {
+        for r in todas[i].rutas {
+            codigos.push(limpio(texto_de(campo(r, "route_code")), 12))
+            for c in p.codigos(r) { visibles.push(c.clone()) }
+        }
+        if via.is_empty() { via = todas[i].via.clone() }
+        h = std.num.max(h, todas[i].ini ?? 0)
+        if !todas[i].patio { todo_patio = false }
+    }
+    let vis = sin_repetir(visibles)
+    let n = vis.len()
+    let nom = todas[base].nom.clone()
+    let tramo: str = if nom.len() > 1 {
+        let o: str = "entre "
+        o.push(p.paradero(nom[0]))
+        o.push(" y ")
+        o.push(p.paradero(nom[1]))
+        o
+    } else {
+        let o: str = "cerca de "
+        o.push(p.paradero(if nom.len() > 0 && !nom[0].is_empty() { nom[0].clone() } else { "la vía" }))
+        o
+    }
+    let titulo: str = match tipo {
+        "cierre" => "Cierre"
+        "obra" => "Desvío por obras"
+        "manifestacion" => "Desvío por manifestación"
+        "accidente" => "Desvío por accidente"
+        _ => "Desvío"
+    }.clone()
+    if via.is_empty() {
+        titulo.push(" ")
+        titulo.push(tramo)
+    } else {
+        titulo.push(" en ")
+        titulo.push(via)
+    }
+    titulo.push(if n == 1 { ": ruta " } else { ": rutas " })
+    for i in 0..std.num.min(n, 4u64) {
+        if i > 0 { titulo.push(", ") }
+        titulo.push(vis[i])
+    }
+    if n > 4 { titulo.push("…") }
+    let lista: str = if n == 1 { "Ruta " } else { "Rutas " }
+    lista.push(std.text.join(vis, ", "))
+    let det: Vec<str> = [lista]
+    if !via.is_empty() {
+        let o: str = "Cambia el recorrido "
+        o.push(tramo)
+        det.push(o)
+    }
+    if todo_patio { det.push("Movimiento de entrada o salida de patio") }
+    if g.len() > 1 { det.push("${g.len()} reportes del mismo sector") }
+    if h != 0 {
+        let dia = dia_bog(h)
+        let cuando_fue: str = if dia == dia_bog(cuando) { "a las ${hora_txt((h - instante(dia, 0)) / 60000)}" } else { "el ${dia_txt(dia)}" }
+        det.push("Registrado $cuando_fue; TransMilenio lo mantiene publicado")
+    }
+    if todas[base].p.is_some() && todas[base].dud { det.push("Ubicación aproximada") }
+    let o = item(Escrito { clase: tipo.clone(), titulo, detalle: cierra(det), fuente: "TransMilenio", url: todas[base].url.clone() })
+    if todas[base].p is .Some(q) {
+        o.tipo = tipo.clone()
+        o.exacta = .Some(!todas[base].dud)
+        o.p = .Some(a_milesimas(q))
+        if todas[base].q is .Some(r) { o.hasta = .Some(a_milesimas(r)) }
+    }
+    if h != 0 { o.hora = .Some(iso_bog(h)) }
+    o.rutas = .Some(sin_repetir(codigos))
+    o
+}
+
+/// La respuesta de `transmilenio_alerts` ya leída.
+pub fn Lector.alertas(l: Lector, d: std.json.Value, cuando: i64) -> Vec<Item> fails { Ilegible } {
+    let todas: Vec<Alerta> = []
+    for a in elementos(campo(d, "alerts")) {
+        if l.alerta(a, cuando)? is .Some(x) { todas.push(x.clone()) }
+    }
+    let o: Vec<Item> = []
+    for g in agrupar(todas) { o.push(l.desvio(todas, g, cuando)) }
+    o
+}

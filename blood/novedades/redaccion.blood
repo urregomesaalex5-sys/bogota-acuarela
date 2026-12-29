@@ -1,0 +1,247 @@
+// Titular y detalle de cada novedad, siempre armados con plantillas.
+namespace novedades
+
+priv struct Vehiculo {
+    patron: str
+    nombre: str
+}
+
+priv const INVOLUCRADOS: [Vehiculo; 7] = [
+    Vehiculo { patron: r"motociclist|motociclet|(?-u:\b)moto(?-u:\b)", nombre: "moto" },
+    Vehiculo { patron: r"automovil|camioneta|carro", nombre: "carro" },
+    Vehiculo { patron: r"(?-u:\b)bus(?-u:\b)", nombre: "bus" },
+    Vehiculo { patron: r"camion(?-u:\b)|tractocamion", nombre: "camión" },
+    Vehiculo { patron: r"taxi", nombre: "taxi" },
+    Vehiculo { patron: r"cicl(?:ista|as)|bicicleta", nombre: "bicicleta" },
+    Vehiculo { patron: r"peaton", nombre: "peatón" }]
+
+pub struct PatRedaccion {
+    carriles: Re
+    exclusivo: Re
+    vehiculo: Re
+    hembra: Re
+    semaforo: Re
+    total: Re
+    bloqueo: Re
+    cierre: Re
+    dano: Re
+    reunion: Re
+    ambos: Re
+    sentido: Re
+    involucrados: Vec<Re>
+    muerte: Re
+    metro: Re
+}
+
+pub fn PatRedaccion.new() -> PatRedaccion fails { regex.Refused } {
+    let involucrados: Vec<Re> = []
+    for v in INVOLUCRADOS { involucrados.push(re(v.patron)?) }
+    PatRedaccion {
+        carriles: re(r"(?-u:\b)(un|1|dos|2|tres|3) carril(?:es)?")?,
+        exclusivo: re(r"exclusivo")?,
+        vehiculo: re(r"(?-u:\b)(camion|bus|tractocamion|volqueta|taxi|carro|buseta)(?-u:\b)")?,
+        hembra: re(r"volqueta|buseta")?,
+        semaforo: re(r"semaf")?,
+        total: re(r"cierre total")?,
+        bloqueo: re(r"bloqueo")?,
+        cierre: re(r"cierre")?,
+        dano: re(r"pavimento|hundimiento")?,
+        reunion: re(r"(?-u:\b)(planton|marcha|caravana|rodada|velaton)(?-u:\b)")?,
+        ambos: re(r"ambos sentidos")?,
+        sentido: re(r"sentido (norte|sur|oriente|occidente)\s*(?:[-–—→]|a|hacia el)\s*(norte|sur|oriente|occidente)")?,
+        involucrados: move involucrados,
+        muerte: re(r"fallecid|muert")?,
+        metro: re(r"metro")?,
+    }
+}
+
+priv fn nombre_clase(c: u32) -> str {
+    match c {
+        1 => "accidente"
+        2 => "manifestacion"
+        4 => "cierre"
+        8 => "obra"
+        16 => "varado"
+        32 => "desvio"
+        _ => "trancon"
+    }.clone()
+}
+
+priv fn con(a: str, b: str) -> str {
+    let o = a.clone()
+    o.push(b)
+    o
+}
+
+// Cuál fuente se muestra: primero la oficial, al final los espejos.
+priv fn peso(u: str) -> u64 {
+    if (["bogota.gov.co", "movilidadbogota", "gobiernobogota", "transmilenio"].any { s => u.contains(s) }) { return 2 }
+    if (["teapaw", "nitter", "lado.mx"].any { s => u.contains(s) }) { return 0 }
+    1
+}
+
+priv struct Medio {
+    marcas: str
+    nombre: str
+}
+
+priv const MEDIOS: [Medio; 18] = [
+    Medio { marcas: "movilidadbogota.gov", nombre: "Secretaría de Movilidad" }, Medio { marcas: "gobiernobogota.gov", nombre: "Secretaría de Gobierno" },
+    Medio { marcas: "bogota.gov.co", nombre: "Portal Bogotá" }, Medio { marcas: "eltiempo", nombre: "El Tiempo" }, Medio { marcas: "infobae", nombre: "Infobae" },
+    Medio { marcas: "elespectador", nombre: "El Espectador" }, Medio { marcas: "noticiascaracol", nombre: "Noticias Caracol" }, Medio { marcas: "caracol.com", nombre: "Caracol Radio" },
+    Medio { marcas: "bluradio", nombre: "Blu Radio" }, Medio { marcas: "minuto60", nombre: "Minuto60" }, Medio { marcas: "minuto30", nombre: "Minuto30" },
+    Medio { marcas: "citytv", nombre: "Citytv" }, Medio { marcas: "semana.com", nombre: "Semana" }, Medio { marcas: "rcnradio", nombre: "RCN Radio" },
+    Medio { marcas: "noticiasrcn", nombre: "Noticias RCN" }, Medio { marcas: "wradio", nombre: "W Radio" },
+    Medio { marcas: "teapaw|nitter|twitter|//x.com", nombre: "Bogotá Tránsito en X" }, Medio { marcas: "", nombre: "web" }]
+
+pub fn medio(u: str) -> str {
+    for m in MEDIOS {
+        if m.marcas.is_empty() { break }
+        for s in m.marcas.split("|") {
+            if u.contains(s) { return m.nombre.clone() }
+        }
+    }
+    let .Some(h) = dominio(u) else { return "web" }
+    if h.starts_with("www.") { return h[4..h.len()].clone() }
+    h
+}
+
+pub fn Lector.item_noticia(l: Lector, g: Grupo, notas: [Nota], hoy: i64, ahora: i64) -> Item {
+    let p = l.pr
+    let t: str = ""
+    let textos: str = ""
+    let vig: Option<Vigencia> = .None
+    let fr: Option<Franja> = .None
+    let plan: Option<u64> = .None
+    let trancado = false
+    for k in 0..g.h.len() {
+        let i = g.h[k]
+        if k > 0 {
+            t.push(" ")
+            textos.push(" ")
+        }
+        t.push(notas[i].b)
+        textos.push(notas[i].texto)
+        if vig.is_none() { vig = notas[i].vig }
+        if fr.is_none() { fr = notas[i].franja }
+        if plan.is_none() && notas[i].es_plan { plan = .Some(i) }
+        if notas[i].clases & TRANCON != 0 { trancado = true }
+    }
+    let et = g.loc.etiqueta.clone()
+    let ub = g.loc.p.is_some()
+    let tipo = g.clase
+    let carriles: u64 = 0
+    if p.carriles.primero(t) is .Some(m) && !p.exclusivo.es(t) {
+        carriles = match m.grupo(t, 1) {
+            "un" | "1" => 1
+            "dos" | "2" => 2
+            _ => 3
+        }
+    }
+    let sufijo: str = if carriles == 0 { "" } else if carriles == 1 { ": un carril afectado" } else if carriles == 2 { ": 2 carriles afectados" } else { ": 3 carriles afectados" }.clone()
+    let tit: str = ""
+    if tipo == ACCIDENTE {
+        tit = con(con("Accidente en ", et), sufijo)
+    } else if tipo == VARADO {
+        let que: str = "Vehículo"
+        let letra: str = "o"
+        if p.vehiculo.primero(t) is .Some(m) {
+            let v = m.grupo(t, 1)
+            que = match v {
+                "camion" => "Camión"
+                "tractocamion" => "Tractocamión"
+                _ => mayus(v)
+            }.clone()
+            if p.hembra.es(v) { letra = "a" }
+        }
+        tit = con(con(con(con(que, " varad"), letra), con(" en ", et)), sufijo)
+        tipo = TRANCON
+    } else if tipo == TRANCON {
+        tit = if p.semaforo.es(t) { con("Falla de semáforos en ", et) } else { con(if g.loc.salida { "Trancón en la salida por " } else { "Trancón en " }, et) }
+    } else if tipo == CIERRE {
+        let base: str = if p.total.es(t) { "Cierre total" } else if p.bloqueo.es(t) && !p.cierre.es(t) { "Bloqueo" } else { "Cierre" }.clone()
+        if fr is .Some(f) && (f.noche || f.de >= 20 * 60) { base.push(" nocturno") }
+        tit = con(con(base, " en "), et)
+    } else if tipo == OBRA {
+        tit = con(con(if p.dano.es(t) { "Daño en la vía en " } else { "Obras en " }, et), sufijo)
+    } else if tipo == DESVIO {
+        tit = con("Desvío en ", et)
+    } else {
+        let donde = if plan is .Some(i) { notas[i].texto.clone() } else { t.clone() }
+        let que: str = "Manifestación"
+        if p.reunion.primero(donde) is .Some(m) {
+            que = match m.grupo(donde, 1) {
+                "planton" => "Plantón"
+                "marcha" => "Marcha"
+                "caravana" => "Caravana"
+                "rodada" => "Rodada"
+                _ => "Velatón"
+            }.clone()
+        }
+        tit = con(con(que, " en "), et)
+    }
+    let det: Vec<str> = []
+    if tipo != MANIFESTACION && trancado && g.clase != TRANCON { det.push("Hay congestión en el sector") }
+    if p.ambos.es(t) {
+        det.push("Afecta los dos sentidos")
+    } else if p.sentido.primero(t) is .Some(m) {
+        det.push(con(con(con("Sentido ", m.grupo(t, 1)), "–"), m.grupo(t, 2)))
+    }
+    if g.clase == ACCIDENTE {
+        let q: Vec<str> = []
+        for i in 0..p.involucrados.len() {
+            if p.involucrados[i].es(t) { q.push(INVOLUCRADOS[i].nombre.clone()) }
+        }
+        if q.len() > 0 { det.push(con("Involucra: ", std.text.join(q, ", "))) }
+        if p.muerte.es(t) { det.push("Reportan una víctima fatal") }
+    }
+    if (g.clase == CIERRE || g.clase == OBRA) && p.metro.es(textos) { det.push("Por obras del Metro") }
+    if vig is .Some(v) { det.push("Vigente del ${dia_txt(v.ini)} al ${dia_txt(v.fin)} (aprox.)") }
+    let activo = true
+    if fr is .Some(f) {
+        activo = if f.de <= f.a { ahora >= f.de && ahora < f.a } else { ahora >= f.de || ahora < f.a }
+        det.push(if f.noche { "Solo en horario nocturno" } else { "De ${hora_txt(f.de)} a ${hora_txt(f.a)}" })
+    }
+    let programada: Option<i64> = .None
+    if plan is .Some(i) { programada = notas[i].plan }
+    if programada is .Some(m) {
+        det.push("Programada para las ${hora_txt(m)}")
+        activo = ahora >= m
+    }
+    // la hora del reporte: mejor la escrita que la de publicación
+    let escrita = false
+    for i in g.h {
+        if notas[i].min.is_some() && !notas[i].min_pub { escrita = true }
+    }
+    let ultimo: Option<i64> = .None
+    for i in g.h {
+        let .Some(m) = notas[i].min else { continue }
+        if escrita && notas[i].min_pub { continue }
+        if ultimo is .Some(u) && u >= m { continue }
+        ultimo = .Some(m)
+    }
+    let min = if ultimo.is_some() { ultimo } else { programada }
+    if ultimo is .Some(m) { det.push("Reportado a las ${hora_txt(m)}") }
+    if ub && !g.loc.exacta { det.push("Ubicación aproximada") }
+    let elegida = g.h[0]
+    for i in g.h {
+        if peso(notas[i].url) > peso(notas[elegida].url) { elegida = i }
+    }
+    let otras: Vec<str> = []
+    for i in g.h {
+        let f = notas[i].fuente.clone()
+        if f != notas[elegida].fuente && !otras.contains(f) && otras.len() < 3 { otras.push(move f) }
+    }
+    if otras.len() > 0 { det.push(con("También: ", std.text.join(otras, ", "))) }
+    let clase = nombre_clase(tipo)
+    let o = item(Escrito { clase: clase.clone(), titulo: tit, detalle: cierra(det), fuente: notas[elegida].fuente.clone(), url: notas[elegida].url.clone() })
+    if ub {
+        o.tipo = clase
+        o.exacta = .Some(g.loc.exacta)
+    }
+    if min is .Some(m) { o.hora = .Some(iso_bog(instante(hoy, m))) }
+    o.activo = activo
+    o.p = g.loc.p
+    if ub { o.hasta = g.loc.hasta }
+    o
+}

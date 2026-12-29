@@ -1,0 +1,428 @@
+namespace ojo
+
+// Las respuestas correctas salen de ejecutar `ojo.js` con node: /home/claude/blood/oro/ojo/gen.js
+priv const WEB: str = "/home/claude/bogota-acuarela/app/src/main/assets/web"
+priv const ORO: str = "/home/claude/blood/oro/ojo"
+
+@derive(Copy)
+priv struct Cuenta {
+    n: u64 = 0
+    exactos: u64 = 0
+    mal: u64 = 0
+    linea: u64 = 0
+}
+
+fn Cuenta.num(mut c: Cuenta, que: str, hay: f64, debe: str, tol: f64) {
+    let d = numero(debe)
+    c.n += 1
+    if hay == d || (hay.is_nan() && d.is_nan()) {
+        c.exactos += 1
+        return
+    }
+    if !((hay - d).abs() <= tol * std.f64.max(d.abs(), 0.000001)) { c.falla(que, "$hay", debe) }
+}
+
+fn Cuenta.igual(mut c: Cuenta, que: str, hay: str, debe: str) {
+    c.n += 1
+    if hay == debe { c.exactos += 1 } else { c.falla(que, hay, debe) }
+}
+
+fn Cuenta.falla(mut c: Cuenta, que: str, hay: str, debe: str) {
+    c.mal += 1
+    if c.mal <= 25 { let _ = dbg("línea ${c.linea} $que: $hay, debía $debe") }
+}
+
+priv fn numero(s: str) -> f64 {
+    match s {
+        "NaN" => std.f64.NAN
+        "Infinity" => std.f64.INFINITY
+        "-Infinity" => std.f64.NEG_INFINITY
+        _ => std.num.parse_f64(s) catch { std.Malformed { .. } => std.f64.NAN }
+    }
+}
+
+priv fn entero(s: str) -> u64 { numero(s).to_u64() }
+
+priv fn mulberry(mut s: u32) -> f64 {
+    s = suma32(s, 0x6D2B79F5)
+    let t = por32(s ^ (s >> 15), 1 | s)
+    t = suma32(t, por32(t ^ (t >> 7), 61 | t)) ^ t
+    (t ^ (t >> 14)).to_f64() / 4294967296.0
+}
+
+@overflow(wrap)
+priv fn suma32(a: u32, b: u32) -> u32 { a + b }
+
+@overflow(wrap)
+priv fn por32(a: u32, b: u32) -> u32 { a * b }
+
+priv fn red_completa() -> red.Red needs { std.sys.Fs } fails { std.sys.IoError, red.Malo } {
+    red.Red.lee(std.sys.Fs.read("$WEB/red.json")?, std.sys.Fs.read("$WEB/red.bin")?)?
+}
+
+priv fn hash(v: [u8]) -> u64 {
+    let h: u32 = 2166136261
+    for x in v { h = por32(h ^ x.to_u32(), 16777619) }
+    h.to_u64()
+}
+
+priv fn zonas(a: Vec<str>, desde: u64) -> Vec<Zona> {
+    let o: Vec<Zona> = []
+    let n = entero(a[desde])
+    for i in 0..n {
+        let k = desde + 1 + i * 8
+        let rumbo: Option<red.Xz> = if a[k + 4] == "1" {
+            .Some(red.Xz { x: numero(a[k + 5]), z: numero(a[k + 6]) })
+        } else {
+            .None
+        }
+        o.push(Zona { x: numero(a[k]), z: numero(a[k + 1]), r: numero(a[k + 2]), f: numero(a[k + 3]), rumbo, tr: a[k + 7] == "1" })
+    }
+    o
+}
+
+test "igual que ojo.js: lecturas reales, simulación y lecturas estropeadas" {
+    provide { std.sys.Host } {
+        let r = red_completa()?
+        let o = Ojo.de_red(r)?
+        let texto = std.sys.Fs.read_text("$ORO/casos.txt")?
+        let lineas = texto.split("\n")
+        let c = Cuenta {}
+        let tandas: Vec<Vec<Lectura>> = []
+        let entrada: Vec<Lectura> = []
+        let res = o.evalua()
+        let para: Vec<red.Trancon> = []
+        let vcol = Vec.filled(o.g.el.len() * 4, 0u8)
+        let i: u64 = 0
+        let tanda: u64 = 0
+        let it: u64 = 0
+        let ip: u64 = 0
+        let ie: u64 = 0
+        let mirados: u64 = 0
+        while i < lineas.len() {
+            let a = lineas[i].split(" ")
+            i += 1
+            c.linea = i
+            match a[0] {
+                "nuevo" => { o = Ojo.de_red(r)? }
+                "olvida" => { o.olvida() }
+                "sim" => {
+                    let gen = entero(a[4])
+                    let semilla = entero(a[5])
+                    let z = zonas(a, 6)
+                    let s32 = semilla.to_u32()
+                    let s = semilla.to_f64()
+                    tandas = simula(o.g, r, numero(a[1]), z, entero(a[2]), numero(a[3])) { =>
+                        if gen == 0 {
+                            mulberry(mut s32)
+                        } else {
+                            s = (s * 16807.0) % 2147483647.0
+                            s / 2147483647.0
+                        }
+                    }
+                }
+                "tanda" => {
+                    tanda = entero(a[1])
+                    it = 0
+                    c.igual("tamaño de tanda", "${tandas[tanda].len()}", a[2])
+                }
+                "s" => {
+                    if it < tandas[tanda].len() {
+                        c.igual("id", tandas[tanda][it].id, a[1])
+                        c.igual("viaje", tandas[tanda][it].viaje, a[2])
+                        c.igual("patrón", "${tandas[tanda][it].p}", a[3])
+                        c.igual("tramo", "${tandas[tanda][it].j}", a[4])
+                        c.num("g", tandas[tanda][it].g, a[5], 0.000001)
+                        c.num("ts", tandas[tanda][it].ts, a[6], 0.000001)
+                    }
+                    it += 1
+                }
+                "lee" => {
+                    let ahora = numero(a[1])
+                    let seg = numero(a[2])
+                    let n = entero(a[3])
+                    entrada.clear()
+                    for _ in 0..n {
+                        let l = lineas[i].split(" ")
+                        i += 1
+                        entrada.push(Lectura {
+                            id: l[1].clone(), viaje: l[2].clone(), p: entero(l[3]), j: entero(l[4]),
+                            g: numero(l[5]), ts: numero(l[6]), esp: l[7] == "1",
+                        })
+                    }
+                    let usados = o.lee(entrada, ahora) { p => pulso(r, p, seg) }
+                    let q = lineas[i].split(" ")
+                    i += 1
+                    c.igual("buses que sirvieron", "$usados", q[1])
+                }
+                "evalua" => {
+                    res = o.evalua()
+                    c.num("t", res.t, a[1], 0.000001)
+                    c.num("km", res.km, a[2], 0.000001)
+                    c.num("ritmo", res.ritmo, a[3], 0.000001)
+                    c.num("lento", res.lento, a[4], 0.000001)
+                    c.igual("buses", "${res.buses}", a[5])
+                    c.igual("trancones", "${res.trancones.len()}", a[6])
+                    c.num("desde", res.desde, a[7], 0.000001)
+                    let con: u64 = 0
+                    for e in 0..o.ev.len() {
+                        if o.ev[e] != 0.0f32 || o.er[e] != 0.0f32 { con += 1 }
+                    }
+                    c.igual("tramos con dato", "$con", a[8])
+                    it = 0
+                    ie = 0
+                }
+                "t" => {
+                    if it < res.trancones.len() {
+                        c.num("tx", res.trancones[it].x, a[1], 0.000001)
+                        c.num("tz", res.trancones[it].z, a[2], 0.000001)
+                        c.num("tkm", res.trancones[it].km, a[3], 0.000001)
+                        c.num("tv", res.trancones[it].v, a[4], 0.000001)
+                        c.num("tvr", res.trancones[it].vr, a[5], 0.000001)
+                        c.num("tmin", res.trancones[it].min, a[6], 0.000001)
+                        c.igual("tbuses", "${res.trancones[it].buses}", a[7])
+                        c.igual("to", "${res.trancones[it].o}", a[8])
+                        c.igual("ttr", if res.trancones[it].tr { "1" } else { "0" }, a[9])
+                    }
+                    it += 1
+                }
+                "e" => {
+                    let e = entero(a[1])
+                    c.num("eV", o.ev[e].to_f64(), a[2], 0.0001)
+                    c.num("eR", o.er[e].to_f64(), a[3], 0.0001)
+                    ie += 1
+                }
+                "para" => {
+                    para = res.para()
+                    c.igual("para", "${para.len()}", a[1])
+                    ip = 0
+                }
+                "p" => {
+                    if ip < para.len() {
+                        c.num("px", para[ip].x, a[1], 0.000001)
+                        c.num("pz", para[ip].z, a[2], 0.000001)
+                        c.num("pf", para[ip].f, a[3], 0.000001)
+                        c.num("pdx", para[ip].dx, a[4], 0.000001)
+                        c.num("pdz", para[ip].dz, a[5], 0.000001)
+                    }
+                    ip += 1
+                }
+                "pinta" => {
+                    let clases = [Clase.Todo, .Calles, .Tm, .Carros]
+                    for k in 0..4u64 {
+                        o.pinta(clases[k], mut vcol)
+                        c.igual("pinta", "${hash(vcol)}", a[1 + k])
+                    }
+                }
+                "en" => {
+                    mirados += 1
+                    match o.en(numero(a[1]), numero(a[2]), numero(a[3])) {
+                        .None => c.igual("en", "0", a[4])
+                        .Some(q) => {
+                            c.igual("en", "1", a[4])
+                            if a[4] == "1" {
+                                c.num("ex", q.x, a[5], 0.000001)
+                                c.num("ez", q.z, a[6], 0.000001)
+                                c.num("ev", q.v, a[7], 0.000001)
+                                c.num("evr", q.vr, a[8], 0.000001)
+                                c.igual("ebuses", "${q.buses}", a[9])
+                                c.num("ehace", q.hace, a[10], 0.000001)
+                                c.igual("eo", "${q.o}", a[11])
+                                c.igual("etr", if q.tr { "1" } else { "0" }, a[12])
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let _ = dbg("comparaciones ${c.n}, idénticas ${c.exactos}, distintas ${c.mal}, consultas en ${mirados}")
+        assert c.mal == 0
+    }
+}
+// Las respuestas salen de `teselas()` y `enKm()` de `ojo-ui.js`: /home/claude/blood/oro/ojo/gen_teselas.js
+priv fn hex(c: u8) -> u8 { if c >= 'a' { c - 'a' + 10 } else { c - '0' } }
+
+priv fn bytes(s: str) -> Vec<u8> {
+    let o: Vec<u8> = []
+    if s == "-" { return o }
+    for i in 0..s.len() / 2 { o.push(hex(s.byte(2 * i)) * 16 + hex(s.byte(2 * i + 1))) }
+    o
+}
+
+// Las líneas sin los puntos NaN, como las deja el generador.
+priv fn limpias(l: Vec<Linea>) -> Vec<Linea> {
+    let o: Vec<Linea> = []
+    for i in 0..l.len() {
+        if l[i].u[0].is_nan() || (l[i].w[0].is_nan() && l[i].u.len() == 1) { continue }
+        let q = Linea { nivel: l[i].nivel, cerrada: l[i].cerrada, u: [], w: [] }
+        for k in 0..l[i].u.len() {
+            if !l[i].u[k].is_nan() && !l[i].w[k].is_nan() {
+                q.u.push(l[i].u[k])
+                q.w.push(l[i].w[k])
+            }
+        }
+        o.push(move q)
+    }
+    o
+}
+
+test "igual que teselas() y enKm(): muestra, inventadas, cortadas, alteradas y basura" {
+    provide { std.sys.Host } {
+        let texto = std.sys.Fs.read_text("$ORO/teselas.txt")?
+        let lineas = texto.split("\n")
+        let c = Cuenta {}
+        let salida: Vec<Linea> = []
+        let tx = 0.0
+        let ty = 0.0
+        let il: u64 = 0
+        let casos: u64 = 0
+        let con_nan: u64 = 0
+        let colgados: u64 = 0
+        let i: u64 = 0
+        while i < lineas.len() {
+            let a = lineas[i].split(" ")
+            i += 1
+            c.linea = i
+            match a[0] {
+                "caso" => {
+                    casos += 1
+                    tx = numero(a[2])
+                    ty = numero(a[3])
+                    let b = bytes(a[4])
+                    let falla = false
+                    salida = tesela(b) catch { Danado { .. } => {
+                        falla = true
+                        []
+                    } }
+                    let r = lineas[i].split(" ")
+                    i += 1
+                    il = 0
+                    if r[1] == "cuelga" {
+                        colgados += 1
+                        continue
+                    }
+                    c.igual("resultado", if falla { "error" } else { "bien" }, r[1])
+                    if r[1] == "bien" {
+                        salida = limpias(salida)
+                        c.igual("líneas", "${salida.len()}", r[2])
+                        if r[3] != "0" { con_nan += 1 }
+                    }
+                }
+                "l" => {
+                    if il < salida.len() {
+                        c.num("nivel", salida[il].nivel, a[1], 0.000001)
+                        c.igual("cerrada", if salida[il].cerrada { "1" } else { "0" }, a[2])
+                        c.igual("puntos", "${salida[il].u.len()}", a[3])
+                        for k in 0..std.num.min(salida[il].u.len(), entero(a[3])) {
+                            c.num("u", salida[il].u[k], a[4 + 2 * k], 0.000001)
+                            c.num("w", salida[il].w[k], a[5 + 2 * k], 0.000001)
+                        }
+                    }
+                    il += 1
+                }
+                "k" => {
+                    if il > 0 && il - 1 < salida.len() {
+                        let q = salida[il - 1].en_km(tx, ty)
+                        c.igual("puntos en km", "${q.x.len()}", a[1])
+                        for k in 0..std.num.min(q.x.len(), entero(a[1])) {
+                            c.num("x", q.x[k], a[2 + 2 * k], 0.000001)
+                            c.num("z", q.z[k], a[3 + 2 * k], 0.000001)
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let _ = dbg("casos $casos, con puntos NaN en el original $con_nan, el original se cuelga $colgados; comparaciones ${c.n}, idénticas ${c.exactos}, distintas ${c.mal}")
+        assert c.mal == 0
+    }
+}
+
+test "la muestra de Austin" {
+    provide { std.sys.Host } {
+        let b = std.sys.Fs.read("/home/claude/ext/gods-eye-view/src/data/fixtures/tomtom-flow-austin-12-935-1686.pbf")?
+        let l = tesela(b)?
+        assert l.len() > 0
+        let carriles = l.map { q => q.en_km(935.0, 1686.0) }
+        let lento = lento_carros(carriles)
+        let _ = dbg("líneas ${l.len()}, parte lenta $lento")
+        assert lento >= 0.0 && lento <= 1.0
+    }
+}
+
+test "bytes al azar nunca tumban el programa" (seed: u64) {
+    let s = (seed * 2654435761 + 1) % 2147483648
+    let leidas: u64 = 0
+    for n in 0..4000u64 {
+        let b: Vec<u8> = []
+        let largo = n % 97
+        if n % 2 == 1 {
+            b.push(26)
+            b.push((n % 128).to_u8())
+        }
+        for _ in 0..largo {
+            s = (s * 1103515245 + 12345) % 2147483648
+            // Muchos bytes pequeños para que salgan campos y largos creíbles.
+            let x = (s >> 8).to_u8()
+            b.push(if s % 3 == 0 { x & 31 } else { x })
+        }
+        let l = tesela(b) catch { Danado { .. } => [] }
+        for i in 0..l.len() { let _ = l[i].en_km(935.0, 1686.0) }
+        leidas += 1
+    }
+    assert leidas == 4000
+}
+
+test "un grafo dañado se rechaza" {
+    let malos: u64 = 0
+    let a = try Grafo.new([0, 2], [0.0, 1000000000.0], [0.0, 0.0], [false])
+    if a.is_err() { malos += 1 }
+    let b = try Grafo.new([0, 3], [0.0, 0.1], [0.0, 0.0], [false])
+    if b.is_err() { malos += 1 }
+    let c = try Grafo.new([0, 2, 1], [0.0], [0.0], [false, false])
+    if c.is_err() { malos += 1 }
+    let d = try Grafo.new([0, 2], [std.f64.NAN, 0.1], [0.0, 0.0], [false])
+    if d.is_err() { malos += 1 }
+    assert malos == 4
+}
+
+priv fn raro(s: u64) -> f64 {
+    match s % 12 {
+        0 => std.f64.NAN
+        1 => std.f64.INFINITY
+        2 => std.f64.NEG_INFINITY
+        3 => 1.0e300
+        4 => -1.0e300
+        5 => -1.0
+        6 => 0.0
+        _ => (s % 1000).to_f64() / 900.0
+    }
+}
+
+test "lecturas disparatadas nunca tumban el programa" (seed: u64) {
+    let g = Grafo.new([0, 3, 5, 5], [0.0, 0.5, 1.0, 1.0, 2.0], [0.0, 0.0, 0.1, 0.1, 0.1], [false, true, false]) catch { Danado { .. } => return }
+    let o = Ojo.new(move g, [Trazado { e: [0, 1, 2], o: [0.0, 60.0, 30.0, 30.0] }, Trazado { e: [0, 9], o: [0.0] }])
+    let s = (seed * 2654435761 + 1) % 2147483648
+    let ahora = 0.0
+    let vcol = Vec.filled(8, 0u8)
+    let vueltas: u64 = 0
+    for _ in 0..600u64 {
+        let l: Vec<Lectura> = []
+        for _ in 0..6u64 {
+            s = (s * 1103515245 + 12345) % 2147483648
+            let r = s >> 4
+            let g = if r % 3 == 0 { raro(r >> 3) } else { (r % 1000).to_f64() / 1000.0 }
+            let ts = if r % 17 == 0 { raro(r >> 5) } else { ahora + (r % 40).to_f64() }
+            l.push(Lectura { id: "${r % 4}", viaje: "${r % 29 == 0}", p: (r >> 7) % 4 % 3, j: (r >> 9) % 4, g, ts, esp: r % 11 == 0 })
+        }
+        ahora += 45.0
+        let _ = o.lee(l, ahora) { _ => raro(s >> 6) }
+        let q = o.evalua()
+        let _ = q.para()
+        o.pinta(.Todo, mut vcol)
+        let _ = o.en(raro(s >> 8), raro(s >> 11), raro(s >> 13))
+        vueltas += 1
+    }
+    assert vueltas == 600
+}

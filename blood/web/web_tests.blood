@@ -1,0 +1,23 @@
+// La comparación con el JavaScript original corre en node: /home/claude/blood/oro/web/.
+namespace web
+
+test "los textos se cortan por sus largos sin salirse" {
+    let t = Textos { at: 0 }
+    let b = std.bytes.of_str("unodos")
+    assert t.sig(b, 3.0) == "uno"
+    assert t.sig(b, 1.0e300) == "dos"
+    assert t.sig(b, 1.0) == ""
+}
+
+test "una red dañada no entrega asa" {
+    assert lee_red(std.bytes.of_str("{"), std.bytes.of_str("")) == 0
+}
+
+test "un lector sin datos no entrega asa" {
+    assert lector_nuevo(std.bytes.of_str("{"), std.bytes.of_str("{"), std.bytes.of_str("{")) == 0
+}
+
+test "si no cabe, se avisa" {
+    let o: Vec<f64> = [0.0]
+    assert entrega([1.0, 2.0], mut o) == LLENO
+}

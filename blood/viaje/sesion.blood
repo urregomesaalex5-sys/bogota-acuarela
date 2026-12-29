@@ -1,0 +1,49 @@
+namespace viaje
+
+/// El viaje en curso tal como lo ve el puente con la app: mismas entradas y mismas respuestas que el motor anterior.
+pub struct Sesion {
+    priv viaje: Vec<Viaje>
+}
+
+pub fn Sesion.new() -> Sesion { Sesion { viaje: [] } }
+
+/// Empieza un viaje. Devuelve "" o el motivo por el que no se pudo; si falla, sigue el anterior.
+pub fn Sesion.viaje_nuevo(mut s: Sesion, r: red.Red, plan: [u8], seg: f64, dia: u64) -> str {
+    let v = Viaje.nuevo(r, plan, seg, dia) catch {
+        red.Malo { que } => return que
+    }
+    s.viaje.clear()
+    s.viaje.push(move v)
+    ""
+}
+
+/// `gps`: latitud, longitud, precisión en metros y velocidad en m/s (negativa si no se sabe).
+pub fn Sesion.viaje_paso(mut s: Sesion, r: red.Red, seg: f64, gps: Option<[f64; 4]>) -> str {
+    if s.viaje.is_empty() { return "{\"error\":\"sin viaje\"}" }
+    let punto: Option<Punto> = .None
+    if gps is .Some(g) {
+        let p = red.a_xz(g[0], g[1])
+        punto = .Some(Punto { x: p.x, z: p.z, prec: g[2] / 1000.0, vel: g[3] })
+    }
+    s.viaje[0].paso(r, seg, punto)
+}
+
+pub fn Sesion.viaje_manual(mut s: Sesion, que: str, seg: f64) {
+    if !s.viaje.is_empty() { s.viaje[0].manual(que, seg) }
+}
+
+pub fn Sesion.viaje_avisar(mut s: Sesion, n: u64) {
+    if !s.viaje.is_empty() { s.viaje[0].avisar(n) }
+}
+
+pub fn Sesion.viaje_fin(mut s: Sesion) { s.viaje.clear() }
+
+/// Qué bus hay que buscar en la fuente en vivo, si se está esperando alguno.
+pub fn Sesion.busca(s: Sesion) -> Option<Busqueda> {
+    if s.viaje.is_empty() { return .None }
+    s.viaje[0].busca()
+}
+
+pub fn Sesion.en_vivo(mut s: Sesion, t: f64, move horas: Vec<f64>, activa: bool) {
+    if !s.viaje.is_empty() { s.viaje[0].en_vivo(t, move horas, activa) }
+}

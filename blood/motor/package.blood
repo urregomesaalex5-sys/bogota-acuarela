@@ -1,0 +1,14 @@
+/// Lo que ve Android: el estado de la app y las funciones nativas de com.hieloeterno.bogota.Sangre.
+Package {
+    name: "motor"
+    caps: []
+    test_caps: [.Fs]
+    deps: [
+        Dep { name: "jni", allow_ffi: true },
+        Dep { name: "red" },
+        Dep { name: "rutas" },
+        Dep { name: "viaje" },
+        Dep { name: "vivo" },
+    ]
+    ffi: Ffi { symbols: ["@indirect", "Java_com_hieloeterno_bogota_Sangre_*"] }
+}

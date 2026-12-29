@@ -1,0 +1,450 @@
+/// El sitio, las fases y el tipo son del inventario de la Secretaría de Movilidad; los tiempos son
+/// simulados. Igual que `semaforos.js`. Caminos en km (`x`, `z` y el acumulado `c`), tiempos en s.
+namespace semaforos
+
+priv const CELDA: f64 = 0.25
+priv const MIL: f64 = 0.001
+
+pub struct Danado {
+    pub que: str
+}
+
+/// Por dónde se llega a un semáforo `s`: punto de parada, rumbo `a`, ancho del cruce `w` (m).
+/// `g` dice si es el grupo de la vía que cruza.
+@derive(Copy)
+pub struct Aprox {
+    pub s: u64
+    pub x: f64
+    pub z: f64
+    pub a: f64
+    pub o: f64
+    pub w: f64
+    pub t: bool
+    pub g: bool
+}
+
+/// Un semáforo en un camino: a cuántos km se para y por cuál aproximación (índice en `r`).
+@derive(Copy)
+pub struct Senal {
+    pub p: f64
+    pub r: u64
+}
+
+/// De `a` a `b` segundos va de `s0` a `s1` metros con velocidad punta `v`. Con `v` 0 está parado en `senal`.
+@derive(Copy)
+pub struct Tramo {
+    pub a: f64
+    pub b: f64
+    pub s0: f64
+    pub s1: f64
+    pub v: f64
+    pub senal: Option<u64>
+}
+
+pub struct Plan {
+    pub tramos: Vec<Tramo>
+    /// Ni corriendo se llega a tiempo: va parejo, sin mirar semáforos.
+    pub libre: bool
+}
+
+/// Metros recorridos y, si está parado en rojo, en cuál aproximación y cuánto le falta.
+@derive(Copy)
+pub struct Donde {
+    pub s: f64
+    pub semaforo: Option<u64>
+    pub falta: f64
+}
+
+/// Qué bus y por qué tramo: `viaje` distingue las salidas de un mismo patrón `pat`.
+@derive(Copy)
+pub struct Viaje {
+    pub pat: u64
+    pub viaje: u64
+    pub j: u64
+    pub troncal: bool
+}
+
+@derive(Copy, Eq, Hash)
+priv struct LlavePlan {
+    pat: u64
+    viaje: u64
+    j: u64
+    t: i64
+}
+
+pub struct Semaforos {
+    pub r: Vec<Aprox>
+    /// Por semáforo: ciclo, desfase y segundos de verde de la vía principal.
+    pub ciclo: Vec<f64>
+    pub desfase: Vec<f64>
+    pub verde_principal: Vec<f64>
+    /// Planes que llegaron a tiempo y que no.
+    pub ok: u64
+    pub no: u64
+    priv celdas: Map<i64, Vec<u64>>
+    priv buses: Cache<(u64, u64), Vec<Senal>>
+    priv carros: Cache<u64, Vec<Senal>>
+    priv planes: Cache<LlavePlan, Plan>
+}
+
+// Caché con tope que bota lo más viejo: un anillo de `tope` puestos.
+priv struct Cache<K: Discard, V: Discard> {
+    donde: Map<K, u64>
+    llaves: Vec<K>
+    v: Vec<V>
+    viejo: u64
+}
+
+// Guarda un valor que no estaba y devuelve su puesto en `v`.
+priv fn Cache.meter<K: std.Eq + std.Hash + std.Copy, V>(mut c: Cache<K, V>, k: K, move valor: V, tope: u64) -> u64 {
+    let i = c.v.len()
+    if i < tope {
+        c.llaves.push(k.clone())
+        c.v.push(valor)
+    } else {
+        i = c.viejo
+        c.viejo = (i + 1) % tope
+        let _ = c.donde.remove(c.llaves[i])
+        c.llaves[i] = k.clone()
+        c.v[i] = valor
+    }
+    c.donde.insert(k.clone(), i)
+    i
+}
+
+// ---------- como en JavaScript ----------
+
+@inline
+priv fn menor(a: f64, b: f64) -> f64 { if a.is_nan() || b.is_nan() { std.f64.NAN } else if a < b { a } else { b } }
+
+@inline
+priv fn mayor(a: f64, b: f64) -> f64 { if a.is_nan() || b.is_nan() { std.f64.NAN } else if a > b { a } else { b } }
+
+@inline
+priv fn redondea(v: f64) -> f64 {
+    let f = std.f64.floor(v)
+    if v - f >= 0.5 { f + 1.0 } else { f }
+}
+
+// `Math.hypot` de V8: escala por el mayor. El de la libc difiere en el último bit.
+priv fn hipot(a: f64, b: f64) -> f64 {
+    let x = a.abs()
+    let y = b.abs()
+    let m = mayor(x, y)
+    if m == 0.0 || m == std.f64.INFINITY { return m }
+    std.f64.sqrt((x / m) * (x / m) + (y / m) * (y / m)) * m
+}
+
+// Número fijo entre 0 y 1 para cada semáforo.
+@overflow(wrap)
+priv fn azar(i: u32) -> f64 {
+    let h = (i + 7) * 374761393
+    h = (h ^ (h >> 13)) * 1274126177
+    (h ^ (h >> 16)).to_f64() / 4294967296.0
+}
+
+// ---------- armado ----------
+
+/// `m` trae dos valores por semáforo (tipo y si la vía es de 70) y `r` nueve por aproximación.
+pub fn Semaforos.new(m: [f64], r: [f64]) -> Semaforos fails { Danado } {
+    if m.len() % 2 != 0 || r.len() % 9 != 0 { fail Danado { que: "faltan datos de semáforos" } }
+    let ns = m.len() / 2
+    let s = Semaforos {
+        r: Vec.with_capacity<Aprox>(r.len() / 9), ciclo: [], desfase: [], verde_principal: [], ok: 0, no: 0, celdas: Map.new(),
+        buses: Cache { donde: Map.new(), llaves: [], v: [], viejo: 0 }, carros: Cache { donde: Map.new(), llaves: [], v: [], viejo: 0 },
+        planes: Cache { donde: Map.new(), llaves: [], v: [], viejo: 0 },
+    }
+    let troncal = Vec.filled(ns, false)
+    let dos = Vec.filled(ns, false)
+    for k in 0..r.len() / 9 {
+        let i = 9 * k
+        let id = r[i]
+        if !(id >= 0.0 && id < ns.to_f64()) { fail Danado { que: "semáforo que no existe" } }
+        let a = Aprox { s: id.to_u64(), x: r[i + 1], z: r[i + 2], a: r[i + 3], o: r[i + 4], w: r[i + 5], t: r[i + 7] != 0.0, g: r[i + 8] != 0.0 }
+        if a.t { troncal[a.s] = true }
+        if a.g { dos[a.s] = true }
+        if llave(a.x, a.z) is .Some(c) { s.celdas.push_entry(c, k) }
+        s.r.push(a)
+    }
+    for i in 0..ns {
+        let tipo = m[2 * i]
+        let c = if m[2 * i + 1] != 0.0 {
+            70.0
+        } else if tipo == 0.0 || tipo == 1.0 {
+            0.0
+        } else if tipo == 2.0 {
+            75.0
+        } else if tipo == 3.0 {
+            90.0
+        } else if tipo == 4.0 {
+            110.0
+        } else if tipo == 5.0 {
+            120.0
+        } else {
+            std.f64.NAN
+        }
+        s.ciclo.push(c)
+        s.desfase.push(azar(i.to_u32()) * c)
+        s.verde_principal.push(redondea(c * if troncal[i] { 0.62 } else if dos[i] { 0.5 } else { 0.6 }))
+    }
+    s
+}
+
+priv fn numeros(c: std.json.Cursor) -> Vec<f64> fails { std.json.Bad } {
+    let o: Vec<f64> = []
+    let it = c
+    while it.next_elem()? is .Some(v) { o.push(v.as_f64()?) }
+    o
+}
+
+priv fn partes(lugares: [u8]) -> (Vec<f64>, Vec<f64>) fails { std.json.Bad } {
+    let sem = std.json.Cursor.new(lugares).field("sem")?
+    (numeros(sem.field("m")?)?, numeros(sem.field("r")?)?)
+}
+
+/// Arma con la clave `sem` de `lugares.json`.
+pub fn Semaforos.lee(lugares: [u8]) -> Semaforos fails { Danado } {
+    let (m, r) = partes(lugares) catch { std.json.Bad { .. } => fail Danado { que: "lugares.json está dañado" } }
+    Semaforos.new(m, r)?
+}
+
+// ---------- fases ----------
+
+@inline
+priv fn Semaforos.fase(c: Semaforos, s: u64, t: f64) -> f64 {
+    let u = (t + c.desfase[s]) % c.ciclo[s]
+    if u < 0.0 { u + c.ciclo[s] } else { u }
+}
+
+/// 2 verde, 1 amarillo, 0 rojo (o semáforo que no existe). `g`: el grupo de la vía que cruza.
+pub fn Semaforos.color(c: Semaforos, s: u64, g: bool, t: f64) -> u8 {
+    if s >= c.ciclo.len() { return 0 }
+    let u = c.fase(s, t)
+    let a = c.verde_principal[s]
+    if !g { return if u < a { 2 } else if u < a + 3.0 { 1 } else { 0 } }
+    if u < a + 5.0 { 0 } else if u < c.ciclo[s] - 5.0 { 2 } else if u < c.ciclo[s] - 2.0 { 1 } else { 0 }
+}
+
+/// Cuándo está en verde a partir de `t`.
+pub fn Semaforos.verde(c: Semaforos, s: u64, g: bool, t: f64) -> f64 {
+    if c.color(s, g, t) == 2 { return t }
+    if s >= c.ciclo.len() { return std.f64.NAN }
+    let u = c.fase(s, t)
+    let i = if g { c.verde_principal[s] + 5.0 } else { 0.0 }
+    t + ((i - u) % c.ciclo[s] + c.ciclo[s]) % c.ciclo[s] + 0.1
+}
+
+/// Para cada cuadro: el color de cada aproximación de `cuales` en `salida`, sin asignar nada.
+/// Se detiene donde se acabe la más corta de las dos listas.
+pub fn Semaforos.colores(c: Semaforos, t: f64, cuales: [u64], mut salida: [u8]) {
+    for i in 0..std.num.min(cuales.len(), salida.len()) {
+        let k = cuales[i]
+        salida[i] = if k < c.r.len() { c.color(c.r[k].s, c.r[k].g, t) } else { 0 }
+    }
+}
+
+// ---------- qué semáforos hay en un camino ----------
+
+priv fn llave(x: f64, z: f64) -> Option<i64> {
+    let a = std.f64.floor((x + 40.0) / CELDA)
+    let b = std.f64.floor((z + 40.0) / CELDA)
+    let k = a * 4096.0 + b
+    if k.is_finite() { .Some(k.to_i64()) } else { .None }
+}
+
+@derive(Copy)
+priv struct Hallado {
+    pc: f64
+    r: u64
+    d: f64
+}
+
+// Los semáforos que encuentra el camino, en orden de avance; `p` queda en el punto del cruce.
+// `radio(a)` dice qué tan cerca hay que pasar de la aproximación `a`.
+priv fn Semaforos.halla(c: Semaforos, x: [f64], z: [f64], acum: [f64], radio: Aprox -> f64) -> Vec<Senal> {
+    let n = std.num.min(x.len(), std.num.min(z.len(), acum.len()))
+    if n == 0 { return [] }
+    let vistas: Set<i64> = Set.new()
+    let celdas: Vec<i64> = []
+    let i: u64 = 0
+    while i < n {
+        for k in 0..4u64 {
+            let dx = if k < 2 { -0.03 } else { 0.03 }
+            let dz = if k % 2 == 0 { -0.03 } else { 0.03 }
+            if llave(x[i] + dx, z[i] + dz) is .Some(q) {
+                if vistas.insert(q) { celdas.push(q) }
+            }
+        }
+        i += 8
+    }
+    if llave(x[n - 1], z[n - 1]) is .Some(q) {
+        if vistas.insert(q) { celdas.push(q) }
+    }
+    let mejores: Vec<Hallado> = []
+    let donde: Map<u64, u64> = Map.new()
+    for q in celdas {
+        let .Some(aqui) = c.celdas.get_view(q) else { continue }
+        for k in aqui {
+            let r = c.r[k]
+            let d = 1.0
+            let b: u64 = 0
+            let hay = false
+            for i in 0..n {
+                let h = hipot(x[i] - r.x, z[i] - r.z)
+                if h < d {
+                    d = h
+                    b = i
+                    hay = true
+                }
+            }
+            if !hay || d > radio(r) { continue }
+            let a = if b == 0 { 0 } else { b - 1 }
+            let e = std.num.min(n - 1, b + 1)
+            let rumbo = std.f64.atan2(z[e] - z[a], x[e] - x[a])
+            // Que vaya en el sentido de la aproximación y que no le quede por fuera de una punta.
+            if std.f64.cos(rumbo - r.a) < 0.75 { continue }
+            if b == n - 1 && std.f64.cos(rumbo) * (r.x - x[b]) + std.f64.sin(rumbo) * (r.z - z[b]) > 0.003 { continue }
+            if b == 0 && std.f64.cos(rumbo) * (r.x - x[0]) + std.f64.sin(rumbo) * (r.z - z[0]) < -0.003 { continue }
+            let nuevo = Hallado { pc: acum[b], r: k, d }
+            if donde.lookup(r.s) is .Some(j) {
+                if d < mejores[j].d { mejores[j] = nuevo }
+            } else {
+                donde.insert(r.s, mejores.len())
+                mejores.push(nuevo)
+            }
+        }
+    }
+    mejores.sort_by() { a, b => {
+        let d = a.pc - b.pc
+        if d < 0.0 { std.Ordering.Less } else if d > 0.0 { std.Ordering.Greater } else { std.Ordering.Equal }
+    } }
+    mejores.map { h => Senal { p: h.pc, r: h.r } }
+}
+
+// Puesto en la caché de las señales del tramo de bus; las calcula si faltan.
+priv fn Semaforos.puesto_bus(mut c: Semaforos, pat: u64, j: u64, x: [f64], z: [f64], acum: [f64]) -> u64 {
+    if c.buses.donde.lookup((pat, j)) is .Some(i) { return i }
+    let l = c.halla(x, z, acum) { r => r.w * MIL + 0.0015 }
+    // El bus para antes del cruce.
+    for i in 0..l.len() { l[i].p = mayor(0.0004, l[i].p - 5.6 * MIL) }
+    c.buses.meter((pat, j), move l, 1200)
+}
+
+/// Semáforos del tramo `j` del patrón `pat`, cuyo carril es `x`, `z`, `acum`. Se guardan por (`pat`, `j`).
+pub fn Semaforos.de_bus(mut c: Semaforos, pat: u64, j: u64, x: [f64], z: [f64], acum: [f64]) -> view Vec<Senal> {
+    let i = c.puesto_bus(pat, j, x, z, acum)
+    c.buses.v[i]
+}
+
+/// Semáforos del tramo de calle `e` para los carros. `muestra` trae 6 valores por punto (empiezan x, z),
+/// como la de `vias`.
+pub fn Semaforos.de_carro(mut c: Semaforos, e: u64, muestra: [f32]) -> view Vec<Senal> {
+    let i = c.puesto_carro(e, muestra)
+    c.carros.v[i]
+}
+
+priv fn Semaforos.puesto_carro(mut c: Semaforos, e: u64, muestra: [f32]) -> u64 {
+    if c.carros.donde.lookup(e) is .Some(i) { return i }
+    let n = muestra.len() / 6
+    let x = Vec.with_capacity<f64>(n)
+    let z = Vec.with_capacity<f64>(n)
+    let d = Vec.with_capacity<f64>(n)
+    for i in 0..n {
+        x.push(muestra[6 * i].to_f64())
+        z.push(muestra[6 * i + 1].to_f64())
+        d.push(if i == 0 { 0.0 } else { d[i - 1] + hipot(x[i] - x[i - 1], z[i] - z[i - 1]) })
+    }
+    let l = c.halla(x, z, d) { _ => 0.004 }
+    for i in 0..l.len() { l[i].p -= 2.6 * MIL }
+    c.carros.meter(e, move l, 1500)
+}
+
+// ---------- el horario manda ----------
+
+// Segundos para recorrer `d` m arrancando y frenando en 6 s, sin pasar de `v`.
+@inline
+priv fn rec(d: f64, v: f64) -> f64 { if d >= 6.0 * v { d / v + 6.0 } else { 2.0 * std.f64.sqrt(d * 6.0 / v) } }
+
+// Recorre el tramo a velocidad punta `v`, parando en los rojos.
+priv fn Semaforos.corre(c: Semaforos, se: [Senal], largo: f64, t0: f64, v: f64, mut tramos: Vec<Tramo>) {
+    tramos.clear()
+    let ts = t0
+    let ss = 0.0
+    for q in se {
+        let p = q.p * 1000.0
+        let d = p - ss
+        if d < 0.0 || p > largo - 1.0 { continue }
+        let pasa = ts + if d >= 3.0 * v { 3.0 + d / v } else { std.f64.sqrt(12.0 * d / v) }
+        let s = c.r[q.r].s
+        let g = c.r[q.r].g
+        if c.color(s, g, pasa) == 2 && c.color(s, g, pasa + 14.0 / v) != 0 { continue }
+        let du = if d < 0.6 { 0.0 } else { rec(d, v) }
+        let ll = ts + du
+        let sa = c.verde(s, g, mayor(ll, pasa)) + 0.8
+        if du != 0.0 && !du.is_nan() { tramos.push(Tramo { a: ts, b: ll, s0: ss, s1: p, v, senal: .None }) }
+        tramos.push(Tramo { a: ll, b: sa, s0: p, s1: p, v: 0.0, senal: .Some(q.r) })
+        ts = sa
+        ss = p
+    }
+    tramos.push(Tramo { a: ts, b: ts + rec(largo - ss, v), s0: ss, s1: largo, v, senal: .None })
+}
+
+/// Sale en `t0` y tiene `dura` segundos: busca la velocidad con la que para en los rojos y llega a su hora.
+/// El plan se guarda por viaje, tramo y segundos redondeados.
+pub fn Semaforos.plan(mut c: Semaforos, q: Viaje, t0: f64, dura: f64, x: [f64], z: [f64], acum: [f64]) -> view Plan {
+    let i = c.puesto_plan(q, t0, dura, x, z, acum)
+    c.planes.v[i]
+}
+
+priv fn Semaforos.puesto_plan(mut c: Semaforos, q: Viaje, t0: f64, dura: f64, x: [f64], z: [f64], acum: [f64]) -> u64 {
+    let k = LlavePlan { pat: q.pat, viaje: q.viaje, j: q.j, t: redondea(dura).to_i64() }
+    if c.planes.donde.lookup(k) is .Some(i) { return i }
+    let se = c.puesto_bus(q.pat, q.j, x, z, acum)
+    let largo = mayor(0.000001, if acum.len() == 0 { 0.0 } else { acum[acum.len() - 1] }) * 1000.0
+    let vm = if q.troncal { 17.0 } else { 13.5 }
+    let t = mayor(1.0, dura)
+    let tramos: Vec<Tramo> = []
+    let v = mayor(1.5, largo / t)
+    let libre = true
+    while v <= vm * 1.02 {
+        c.corre(c.buses.v[se], largo, t0, v, mut tramos)
+        if tramos[tramos.len() - 1].b <= t0 + t + 0.5 {
+            libre = false
+            break
+        }
+        v *= 1.05
+    }
+    if libre {
+        if c.buses.v[se].len() > 0 { c.no += 1 }
+        tramos.clear()
+        tramos.push(Tramo { a: t0, b: t0 + t, s0: 0.0, s1: largo, v: mayor(1.0, largo / mayor(1.0, t - 6.0)), senal: .None })
+    } else {
+        c.ok += 1
+    }
+    c.planes.meter(k, Plan { tramos, libre }, 1500)
+}
+
+/// Dónde va a los `t` segundos.
+pub fn Plan.donde(p: Plan, t: f64) -> Donde {
+    if p.tramos.len() == 0 { return Donde { s: 0.0, semaforo: .None, falta: 0.0 } }
+    let i = p.tramos.find_index { x => t < x.b } ?? p.tramos.len() - 1
+    let q = p.tramos[i]
+    if t >= q.b { return Donde { s: q.s1, semaforo: .None, falta: 0.0 } }
+    if q.v == 0.0 || q.v.is_nan() { return Donde { s: q.s0, semaforo: q.senal, falta: q.b - t } }
+    let d = q.s1 - q.s0
+    let dura = q.b - q.a
+    let x = mayor(0.0, t - q.a)
+    let s = if p.libre {
+        // Arranque y frenada suaves repartidos en el tramo.
+        let y = x / dura
+        let k = menor(0.35, 6.0 / mayor(12.0, dura))
+        let w = 1.0 / (1.0 - k)
+        d * if y < k { 0.5 * w * y * y / k } else if y > 1.0 - k { 1.0 - 0.5 * w * ((1.0 - y) * (1.0 - y)) / k } else { w * (y - k / 2.0) }
+    } else {
+        let ac = q.v / 6.0
+        let rampa = menor(6.0, dura / 2.0)
+        let y = dura - x
+        if x < rampa { 0.5 * ac * x * x } else if y < rampa { d - 0.5 * ac * y * y } else { 0.5 * ac * rampa * rampa + q.v * (x - rampa) }
+    }
+    Donde { s: q.s0 + menor(d, mayor(0.0, s)), semaforo: .None, falta: 0.0 }
+}

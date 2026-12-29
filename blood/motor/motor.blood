@@ -1,0 +1,42 @@
+namespace motor
+
+/// Todo lo que el motor recuerda entre llamadas: la red, los buses de la última lectura y el viaje en curso.
+pub struct Estado {
+    red: red.Red
+    tabla: Map<str, Vec<u64>>
+    buses: Vec<vivo.Bus>
+    sesion: viaje.Sesion
+}
+
+pub fn Estado.abre(meta: [u8], bin: [u8]) -> Estado fails { red.Malo } {
+    let r = red.Red.lee(meta, bin)?
+    let tabla = vivo.tabla(r)
+    Estado { red: r, tabla, buses: [], sesion: viaje.Sesion.new() }
+}
+
+pub fn Estado.opciones(mut e: Estado, consulta: [u8]) -> str { rutas.consulta(mut e.red, consulta) }
+
+pub fn Estado.viaje_nuevo(mut e: Estado, plan: [u8], seg: f64, dia: i32) -> str { e.sesion.viaje_nuevo(e.red, plan, seg, dia_de(dia)) }
+
+pub fn Estado.viaje_paso(mut e: Estado, seg: f64, gps: Option<[f64; 4]>) -> str { e.sesion.viaje_paso(e.red, seg, gps) }
+
+/// Monta los buses de una lectura oficial y, si hay un viaje, le dice en cuánto llega el que espera.
+pub fn Estado.leer_buses(mut e: Estado, pb: [u8], seg: f64, ya: f64, dia: i32) -> str {
+    let l = vivo.buses(e.red, e.tabla, e.buses, pb, seg, ya, dia_de(dia)) catch {
+        vivo.Falla { que } => return error(que)
+    }
+    if e.sesion.busca() is .Some(b) {
+        let antes = e.red.dia
+        e.red.dia = b.dia
+        let h = vivo.horas(e.red, l.buses, b.p, b.de, b.a, seg, ya)
+        e.red.dia = antes
+        e.sesion.en_vivo(seg, h.h.clone(), h.hay)
+    }
+    let t = l.texto()
+    e.buses = l.buses.clone()
+    t
+}
+
+priv fn dia_de(d: i32) -> u64 { std.num.clamp(d, 0, 2).to_u64() }
+
+pub fn error(que: str) -> str { "{\"error\":${std.json.encode(que)}}" }

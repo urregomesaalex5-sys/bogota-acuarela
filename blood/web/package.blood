@@ -1,0 +1,16 @@
+/// El cerebro para la página: une los paquetes portados en un solo wasm que llama sangre.js.
+Package {
+    name: "web"
+    caps: []
+    deps: [
+        Dep { name: "red" },
+        Dep { name: "rutas" },
+        Dep { name: "vivo" },
+        Dep { name: "ojo" },
+        Dep { name: "semaforos" },
+        Dep { name: "direcciones" },
+        Dep { name: "novedades" },
+        Dep { name: "regex", source: .Blood },
+    ]
+    ffi: Ffi { symbols: ["w_*"] }
+}

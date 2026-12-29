@@ -1,0 +1,105 @@
+namespace motor
+
+// Funciones nativas de Sangre.java. Los textos cruzan como UTF-8. Un 0 significa que algo falló aquí
+// dentro: Java lo nota y sigue con el motor de respaldo, así que un error nunca tumba la app.
+
+priv fn entra(env: jni.JniEnv, a: u64) -> Vec<u8> needs { std.Unsafe, jni.JniCall } fails { jni.JniError } {
+    let q = jni.JByteArray.from_raw(a)
+    let v = Vec.filled(jni.get_array_length(env, q)?.to_u64(), 0u8)
+    if v.len() > 0 { jni.get_byte_array_region(env, q, 0, mut v)? }
+    v
+}
+
+priv fn sale(env: jni.JniEnv, s: str) -> u64 needs { std.Unsafe, jni.JniCall } {
+    let b: [u8] = s
+    let a = jni.new_byte_array(env, b.len().to_i32()) catch { _ => return 0 }
+    jni.set_byte_array_region(env, a, 0, b) catch { _ => return 0 }
+    a.raw()
+}
+
+/// Lee la red y devuelve la llave del estado, o 0 si los datos están dañados.
+@export("Java_com_hieloeterno_bogota_Sangre_abre")
+pub fn sangre_abre(env: u64, _c: u64, meta: u64, bin: u64) -> u64 {
+    provide { std.Unsafe } {
+        provide { jni.JniCall } {
+            let e = jni.JniEnv.from_raw(env)
+            let m = entra(e, meta) catch { _ => return 0 }
+            let b = entra(e, bin) catch { _ => return 0 }
+            let s = Estado.abre(m, b) catch { _ => return 0 }
+            match move std.hot.try_box_new_shared(move s) { .Ok(h) => h, .Err(_) => 0 }
+        }
+    }
+}
+
+@export("Java_com_hieloeterno_bogota_Sangre_opciones")
+pub fn sangre_opciones(env: u64, _c: u64, h: u64, q: u64) -> u64 {
+    provide { std.Unsafe } {
+        provide { jni.JniCall } {
+            let e = jni.JniEnv.from_raw(env)
+            let t = entra(e, q) catch { _ => return 0 }
+            let .Some(r) = std.hot.try_with_box_mut<Estado, str>(h) { mut s => s.opciones(t) } else { return 0 }
+            sale(e, r)
+        }
+    }
+}
+
+@export("Java_com_hieloeterno_bogota_Sangre_viajeNuevo")
+pub fn sangre_viaje_nuevo(env: u64, _c: u64, h: u64, plan: u64, seg: f64, dia: i32) -> u64 {
+    provide { std.Unsafe } {
+        provide { jni.JniCall } {
+            let e = jni.JniEnv.from_raw(env)
+            let t = entra(e, plan) catch { _ => return 0 }
+            let .Some(r) = std.hot.try_with_box_mut<Estado, str>(h) { mut s => s.viaje_nuevo(t, seg, dia) } else { return 0 }
+            sale(e, r)
+        }
+    }
+}
+
+@export("Java_com_hieloeterno_bogota_Sangre_viajePaso")
+pub fn sangre_viaje_paso(env: u64, _c: u64, h: u64, seg: f64, hay: u8, lat: f64, lon: f64, prec: f64, vel: f64) -> u64 {
+    provide { std.Unsafe } {
+        provide { jni.JniCall } {
+            let e = jni.JniEnv.from_raw(env)
+            let g: Option<[f64; 4]> = if hay != 0 { .Some([lat, lon, prec, vel]) } else { .None }
+            let .Some(r) = std.hot.try_with_box_mut<Estado, str>(h) { mut s => s.viaje_paso(seg, g) } else { return 0 }
+            sale(e, r)
+        }
+    }
+}
+
+@export("Java_com_hieloeterno_bogota_Sangre_buses")
+pub fn sangre_buses(env: u64, _c: u64, h: u64, pb: u64, seg: f64, ya: f64, dia: i32) -> u64 {
+    provide { std.Unsafe } {
+        provide { jni.JniCall } {
+            let e = jni.JniEnv.from_raw(env)
+            let b = entra(e, pb) catch { _ => return 0 }
+            let .Some(r) = std.hot.try_with_box_mut<Estado, str>(h) { mut s => s.leer_buses(b, seg, ya, dia) } else { return 0 }
+            sale(e, r)
+        }
+    }
+}
+
+/// `que`: "subi", "baje", "nosubi" o "llegue". Devuelve 1 si el motor lo recibió.
+@export("Java_com_hieloeterno_bogota_Sangre_viajeManual")
+pub fn sangre_viaje_manual(env: u64, _c: u64, h: u64, que: u64, seg: f64) -> u8 {
+    provide { std.Unsafe } {
+        provide { jni.JniCall } {
+            let b = entra(jni.JniEnv.from_raw(env), que) catch { _ => return 0 }
+            let q = std.text.from_utf8(b) catch { _ => return 0 }
+            let r = std.hot.try_with_box_mut<Estado, u8>(h) { mut s => { s.sesion.viaje_manual(q, seg); 1 } }
+            r ?? 0
+        }
+    }
+}
+
+@export("Java_com_hieloeterno_bogota_Sangre_viajeAvisar")
+pub fn sangre_viaje_avisar(_env: u64, _c: u64, h: u64, paradas: i32) -> u8 {
+    let r = std.hot.try_with_box_mut<Estado, u8>(h) { mut s => { s.sesion.viaje_avisar(std.num.max(paradas, 1).to_u64()); 1 } }
+    r ?? 0
+}
+
+@export("Java_com_hieloeterno_bogota_Sangre_viajeFin")
+pub fn sangre_viaje_fin(_env: u64, _c: u64, h: u64) -> u8 {
+    let r = std.hot.try_with_box_mut<Estado, u8>(h) { mut s => { s.sesion.viaje_fin(); 1 } }
+    r ?? 0
+}

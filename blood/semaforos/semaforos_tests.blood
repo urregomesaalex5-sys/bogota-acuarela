@@ -1,0 +1,232 @@
+namespace semaforos
+
+// Las respuestas salen de ejecutar `semaforos.js` con node: /home/claude/blood/oro/semaforos/gen.js
+priv const LUGARES: str = "/home/claude/bogota-acuarela/app/src/main/assets/web/lugares.json"
+priv const ORO: str = "/home/claude/blood/oro/semaforos/casos.txt"
+
+@derive(Copy)
+priv struct Cuenta {
+    n: u64 = 0
+    exactos: u64 = 0
+    mal: u64 = 0
+    linea: u64 = 0
+}
+
+fn Cuenta.num(mut c: Cuenta, que: str, hay: f64, debe: str) {
+    let d = numero(debe)
+    c.n += 1
+    if hay == d || (hay.is_nan() && d.is_nan()) {
+        c.exactos += 1
+        return
+    }
+    if !((hay - d).abs() <= 0.000001 * std.f64.max(d.abs(), 0.000001)) { c.falla(que, "$hay", debe) }
+}
+
+fn Cuenta.igual(mut c: Cuenta, que: str, hay: str, debe: str) {
+    c.n += 1
+    if hay == debe { c.exactos += 1 } else { c.falla(que, hay, debe) }
+}
+
+fn Cuenta.falla(mut c: Cuenta, que: str, hay: str, debe: str) {
+    c.mal += 1
+    if c.mal <= 25 { let _ = dbg("línea ${c.linea} $que: $hay, debía $debe") }
+}
+
+priv fn numero(s: str) -> f64 {
+    match s {
+        "NaN" | "" => std.f64.NAN
+        "Infinity" => std.f64.INFINITY
+        "-Infinity" => std.f64.NEG_INFINITY
+        _ => std.num.parse_f64(s) catch { std.Malformed { .. } => std.f64.NAN }
+    }
+}
+
+priv fn entero(s: str) -> u64 { numero(s).to_u64() }
+
+priv fn cual(s: Option<u64>) -> str {
+    match s {
+        .Some(i) => "$i"
+        .None => "-1"
+    }
+}
+
+priv struct Geo {
+    x: Vec<f64>
+    z: Vec<f64>
+    c: Vec<f64>
+}
+
+priv fn Cuenta.senales(mut c: Cuenta, hay: [Senal], a: Vec<str>, desde: u64) {
+    c.igual("cuántas señales", "${hay.len()}", a[desde])
+    for i in 0..std.num.min(hay.len(), entero(a[desde])) {
+        c.num("p", hay[i].p, a[desde + 1 + 2 * i])
+        c.igual("aproximación", "${hay[i].r}", a[desde + 2 + 2 * i])
+    }
+}
+
+test "igual que semaforos.js: fases, lotes, señales de bus y carro, planes y posiciones" {
+    provide { std.sys.Host } {
+        let lugares = std.sys.Fs.read(LUGARES)?
+        let sem = std.json.Cursor.new(lugares).field("sem")?
+        let m = numeros(sem.field("m")?)?
+        let r = numeros(sem.field("r")?)?
+        let s = Semaforos.lee(lugares)?
+        let texto = std.sys.Fs.read_text(ORO)?
+        let lineas = texto.split("\n")
+        let c = Cuenta {}
+        let geos: Vec<Geo> = []
+        let muestras: Map<u64, Vec<f32>> = Map.new()
+        let plan: Vec<Tramo> = []
+        let libre = false
+        for n in 0..lineas.len() {
+            let a = lineas[n].split(" ")
+            c.linea = n + 1
+            match a[0] {
+                "cambia" => {
+                    let raro = m.clone()
+                    for i in 0..entero(a[1]) { raro[entero(a[2 + 2 * i])] = numero(a[3 + 2 * i]) }
+                    s = Semaforos.new(raro, r)?
+                }
+                "sem" => {
+                    let i = entero(a[1])
+                    c.num("ciclo", s.ciclo[i], a[2])
+                    c.num("desfase", s.desfase[i], a[3])
+                    c.num("verde principal", s.verde_principal[i], a[4])
+                }
+                "col" => {
+                    let i = entero(a[1])
+                    let g = a[2] == "1"
+                    let t = numero(a[3])
+                    c.igual("color", "${s.color(i, g, t)}", a[4])
+                    c.num("verde", s.verde(i, g, t), a[5])
+                }
+                "lote" => {
+                    let k = entero(a[2])
+                    let cuales = Vec.with_capacity<u64>(k)
+                    for i in 0..k { cuales.push(entero(a[3 + i])) }
+                    let colores = Vec.filled(k, 9u8)
+                    s.colores(numero(a[1]), cuales, mut colores)
+                    for i in 0..k { c.igual("color en lote", "${colores[i]}", a[3 + k + i]) }
+                }
+                "geo" => {
+                    let k = entero(a[2])
+                    let g = Geo { x: [], z: [], c: [] }
+                    for i in 0..k {
+                        g.x.push(numero(a[3 + i]))
+                        g.z.push(numero(a[3 + k + i]))
+                        g.c.push(numero(a[3 + 2 * k + i]))
+                    }
+                    geos.push(move g)
+                }
+                "mue" => {
+                    let k = entero(a[2])
+                    let v = Vec.with_capacity<f32>(k)
+                    for i in 0..k { v.push(numero(a[3 + i]).to_f32()) }
+                    muestras.insert(entero(a[1]), move v)
+                }
+                "bus" => {
+                    let g = entero(a[1])
+                    let hay = s.de_bus(entero(a[2]), entero(a[3]), geos[g].x, geos[g].z, geos[g].c)
+                    c.senales(hay.view_of(), a, 4)
+                }
+                "car" => {
+                    let e = entero(a[1])
+                    let .Some(mu) = muestras.get_view(e) else {
+                        c.falla("muestra", "falta", a[1])
+                        continue
+                    }
+                    c.senales(s.de_carro(e, mu.view_of()).view_of(), a, 2)
+                }
+                "plan" => {
+                    let g = entero(a[1])
+                    let q = Viaje { pat: entero(a[2]), viaje: entero(a[3]), j: entero(a[4]), troncal: a[5] == "1" }
+                    let p = s.plan(q, numero(a[6]), numero(a[7]), geos[g].x, geos[g].z, geos[g].c)
+                    plan = p.tramos.clone()
+                    libre = p.libre
+                    let k = entero(a[8])
+                    c.igual("tramos del plan", "${plan.len()}", a[8])
+                    for i in 0..std.num.min(k, plan.len()) {
+                        let o = 9 + 6 * i
+                        c.num("a", plan[i].a, a[o])
+                        c.num("b", plan[i].b, a[o + 1])
+                        c.num("s0", plan[i].s0, a[o + 2])
+                        c.num("s1", plan[i].s1, a[o + 3])
+                        c.num("v", plan[i].v, a[o + 4])
+                        c.igual("señal", cual(plan[i].senal), a[o + 5])
+                    }
+                    c.igual("libre", if libre { "1" } else { "0" }, a[9 + 6 * k])
+                    c.igual("a tiempo", "${s.ok}", a[10 + 6 * k])
+                    c.igual("tarde", "${s.no}", a[11 + 6 * k])
+                }
+                "donde" => {
+                    let p = Plan { tramos: plan.clone(), libre }
+                    let d = p.donde(numero(a[1]))
+                    c.num("metros", d.s, a[2])
+                    c.igual("parado en", cual(d.semaforo), a[3])
+                    c.num("falta", d.falta, a[4])
+                }
+                _ => {}
+            }
+        }
+        let _ = dbg("comparaciones ${c.n}, idénticas ${c.exactos}, distintas ${c.mal}")
+        assert c.mal == 0
+    }
+}
+
+priv fn raro(s: u64) -> f64 {
+    match s % 11 {
+        0 => std.f64.NAN
+        1 => std.f64.INFINITY
+        2 => std.f64.NEG_INFINITY
+        3 => 1.0e300
+        4 => -1.0e300
+        5 => -3.0
+        6 => 0.0
+        _ => (s % 1000).to_f64() / 100.0
+    }
+}
+
+test "datos dañados se rechazan" {
+    let malos: u64 = 0
+    for n in 0..5u64 {
+        let texto = ["", "{", "{\"sem\":{}}", "{\"sem\":{\"m\":[1],\"r\":[]}}", "{\"sem\":{\"m\":[],\"r\":[5,0,0,0,0,0,0,0,0]}}"]
+        let r = try Semaforos.lee(std.bytes.of_str(texto[n]))
+        if r.is_err() { malos += 1 }
+    }
+    assert malos == 5
+}
+
+test "números disparatados nunca tumban el programa" (seed: u64) {
+    let s = (seed * 2654435761 + 1) % 2147483648
+    let m: Vec<f64> = []
+    let r: Vec<f64> = []
+    for i in 0..40u64 {
+        s = (s * 1103515245 + 12345) % 2147483648
+        m.push(raro(s >> 3))
+        m.push(raro(s >> 9))
+        for k in 0..9u64 {
+            s = (s * 1103515245 + 12345) % 2147483648
+            r.push(if k == 0 { i.to_f64() } else { raro(s >> 4) })
+        }
+    }
+    let sem = Semaforos.new(m, r) catch { Danado { .. } => return }
+    let vueltas: u64 = 0
+    for n in 0..300u64 {
+        let x: Vec<f64> = []
+        let z: Vec<f64> = []
+        let c: Vec<f64> = []
+        for i in 0..n % 20 {
+            s = (s * 1103515245 + 12345) % 2147483648
+            x.push(raro(s >> 4))
+            z.push(raro(s >> 8))
+            c.push(if n % 3 == 0 { raro(s >> 12) } else { i.to_f64() * 0.05 })
+        }
+        let q = Viaje { pat: n % 7, viaje: n, j: n % 5, troncal: n % 2 == 0 }
+        let p = sem.plan(q, raro(s >> 5), raro(s >> 7), x, z, c)
+        let _ = p.donde(raro(s >> 11))
+        let _ = sem.de_carro(n % 9, [1.0f32, 2.0, 0.0, 0.0, 0.0, 0.0, 1.1])
+        let _ = sem.verde(n % 50, n % 2 == 0, raro(s >> 6))
+        vueltas += 1
+    }
+    assert vueltas == 300
+}

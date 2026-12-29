@@ -1,0 +1,7 @@
+/// Qué está pasando en Bogotá: entiende noticias, desvíos, lluvia y eventos y los pone en el mapa.
+Package {
+    name: "novedades"
+    caps: []
+    deps: [Dep { name: "red" }, Dep { name: "regex", source: .Blood }]
+    test_caps: [.Fs, .Env, .Stdio]
+}

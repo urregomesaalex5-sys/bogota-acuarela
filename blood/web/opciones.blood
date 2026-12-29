@@ -1,0 +1,247 @@
+// `opciones` tal como la hace nucleo.js. `rutas.opciones` sigue al motor en Rust (f64), que en esta página
+// daría minutos a pie distintos en la quinta cifra; aquí todo va en la aritmética del navegador (Float32).
+// El RAPTOR y los viajes simulados son los de `rutas`: solo se repite lo que allí es privado.
+namespace web
+
+priv const NAVEGADOR: rutas.Aritmetica = .Navegador
+
+@inline
+priv fn f32x(x: f64) -> f64 { x.to_f32().to_f64() }
+
+/// Paradas a menos de `r` km (con las paradas en Float32), con los segundos a pie.
+priv fn a_tiro(c: red.Red, p: red.Xz, r: f64) -> Vec<rutas.Anda> {
+    let o: Vec<rutas.Anda> = []
+    if !(p.x.abs() < 1000000.0 && p.z.abs() < 1000000.0) { return o }
+    for q in c.cerca(p.x, p.z, r + 0.001) {
+        let d = std.f64.hypot(f32x(c.sx[q.s]) - p.x, f32x(c.sz[q.s]) - p.z)
+        if d <= r { o.push(rutas.Anda { s: q.s, seg: d * red.PIE }) }
+    }
+    o
+}
+
+priv struct Directa {
+    ruta: u64
+    val: f64
+    w: f64
+    w2: f64
+    s: u64
+    s2: u64
+    p: u64
+    q: u64
+    i: u64
+    j: u64
+    sale: f64
+    llega: f64
+}
+
+@inline
+priv fn orden(x: f64, y: f64) -> Ordering { if x < y { .Less } else if x > y { .Greater } else { .Equal } }
+
+/// Todo bus que pase a menos de 1,6 km de A y 1,2 km de B, aunque otra combinación llegue antes.
+priv fn directas(c: red.Red, a: red.Xz, b: red.Xz, seg: f64) -> Vec<Vec<rutas.Tramo>> {
+    let de = Vec.filled(c.sx.len(), -1.0f64)
+    let lo = a_tiro(c, a, 1.6)
+    for q in lo { de[q.s] = q.seg }
+    let ha = Vec.filled(c.sx.len(), -1.0f64)
+    for q in a_tiro(c, b, 1.2) { ha[q.s] = q.seg }
+    let visto = Vec.filled(c.pats.len(), false)
+    let r: Vec<Directa> = []
+    let sub: Vec<u64> = []
+    for cerquita in lo {
+        for x in c.pasa[cerquita.s] {
+            let p = x.p
+            if visto[p] { continue }
+            visto[p] = true
+            let n = c.pats[p].s.len()
+            if c.pats[p].v[c.dia].s.is_empty() { continue }
+            let ruta = c.pats[p].ruta
+            sub.clear()
+            for j in 0..n {
+                let s2 = c.pats[p].s[j]
+                if ha[s2] >= 0.0 {
+                    let w2 = ha[s2]
+                    for i in sub {
+                        let s = c.pats[p].s[i]
+                        let w = de[s]
+                        let desde = seg + w + 20.0
+                        let sube = c.pats[p].a[i]
+                        let v = c.pats[p].v[c.dia]
+                        for q in v.desde(desde - sube * v.km - 1.0)..v.s.len() {
+                            let t = v.hora(q, sube)
+                            if t < desde { continue }
+                            let llega = v.hora(q, c.pats[p].a[j])
+                            let val = llega + w2 + (w + w2) * 0.5
+                            let k = r.find_index { d => c.rutas[d.ruta].codigo == c.rutas[ruta].codigo } ?? r.len()
+                            if t - desde < 3600.0 && (k == r.len() || val < r[k].val) {
+                                let d = Directa { ruta, val, w, w2, s, s2, p, q, i, j, sale: t, llega }
+                                if k == r.len() { r.push(d) } else { r[k] = d }
+                            }
+                            break
+                        }
+                    }
+                }
+                if de[s2] >= 0.0 {
+                    sub.push(j)
+                    if sub.len() > 6 {
+                        sub.sort_by { (x: u64, y: u64) -> Ordering => orden(de[c.pats[p].s[x]], de[c.pats[p].s[y]]) }
+                        sub.truncate(6)
+                    }
+                }
+            }
+        }
+    }
+    r.sort_by { (x: Directa, y: Directa) -> Ordering => orden(x.val, y.val) }
+    let o: Vec<Vec<rutas.Tramo>> = []
+    for z in 0..std.num.min(r.len(), 4u64) {
+        let d = r[z]
+        let t: Vec<rutas.Tramo> = []
+        if d.w > 1.0 { t.push(.Pie { seg: d.w, de: -1, a: d.s.to_i64() }) }
+        t.push(.Bus { p: d.p, i: d.q, de: d.i, a: d.j, sale: d.sale, llega: d.llega })
+        if d.w2 > 1.0 { t.push(.Pie { seg: d.w2, de: d.s2.to_i64(), a: -2 }) }
+        o.push(move t)
+    }
+    o
+}
+
+priv fn nueva_opcion(move tramos: Vec<rutas.Tramo>, buses: u64) -> rutas.Opcion {
+    rutas.Opcion { tramos, buses, p10: 0.0, p50: 0.0, p90: 0.0, pena: 0.0, rapida: false, segura: false, directa: false, comoda: false }
+}
+
+/// La ruta del tramo en bus más largo: con eso se sabe si dos opciones se parecen.
+priv fn principal(c: red.Red, t: [rutas.Tramo]) -> u64 {
+    let dura = -std.f64.MAX
+    let ruta = std.u64.MAX
+    for q in t {
+        if q is .Bus { p, sale, llega, .. } && llega - sale > dura {
+            dura = llega - sale
+            ruta = c.pats[p].ruta
+        }
+    }
+    ruta
+}
+
+priv struct Junto {
+    sal: Vec<rutas.Opcion>
+    vistas: Set<str>
+}
+
+/// Agrega los viajes cuya secuencia de rutas no se había visto. Devuelve la ruta principal del último con bus.
+priv fn meter(c: red.Red, mut j: Junto, move l: Vec<Vec<rutas.Tramo>>) -> Option<u64> {
+    let u: Option<u64> = .None
+    for t in move l {
+        let clave = ""
+        let buses: u64 = 0
+        for q in t {
+            if q is .Bus { p, .. } {
+                if buses > 0 { clave.push(">") }
+                clave.push(c.codigo(p))
+                buses += 1
+            }
+        }
+        if buses == 0 { continue }
+        u = .Some(principal(c, t))
+        if j.vistas.insert(move clave) { j.sal.push(nueva_opcion(move t, buses)) }
+    }
+    u
+}
+
+/// Cada transbordo cuesta 5 min y caminar pesa la mitad más.
+priv fn incomodidad(o: rutas.Opcion) -> f64 {
+    let w = 0.0
+    for q in o.tramos {
+        if q is .Pie { seg, .. } { w += seg }
+    }
+    o.p50 + (std.num.max(o.buses, 1u64) - 1).to_f64() * 300.0 + w * 0.5
+}
+
+priv fn marcar(mut l: Vec<rutas.Opcion>) {
+    if l.is_empty() { return }
+    let r: u64 = 0
+    let s: u64 = 0
+    let d: u64 = 0
+    for i in 1..l.len() {
+        if l[i].p50 < l[r].p50 { r = i }
+        if l[i].p90 < l[s].p90 { s = i }
+        if l[i].buses < l[d].buses || (l[i].buses == l[d].buses && l[i].p50 < l[d].p50) { d = i }
+    }
+    l[r].rapida = true
+    l[s].segura = true
+    let menos = l[d].buses
+    for i in 0..l.len() {
+        if l[i].buses > menos {
+            l[d].directa = true
+            break
+        }
+    }
+    l[0].comoda = true
+}
+
+priv fn copia(o: rutas.Opcion) -> rutas.Opcion {
+    rutas.Opcion { tramos: o.tramos.clone(), buses: o.buses, p10: o.p10, p50: o.p50, p90: o.p90, pena: o.pena, rapida: o.rapida, segura: o.segura, directa: o.directa, comoda: o.comoda }
+}
+
+/// De las que se parecen mucho deja la mejor, y nunca pierde la más rápida.
+priv fn escoger(c: red.Red, move sal: Vec<rutas.Opcion>, n: u64) -> Vec<rutas.Opcion> {
+    let l: Vec<rutas.Opcion> = []
+    if sal.is_empty() || n == 0 { return l }
+    sal.sort_by { (x: rutas.Opcion, y: rutas.Opcion) -> Ordering => orden(x.pena, y.pena) }
+    let rap: u64 = 0
+    for i in 1..sal.len() {
+        if sal[i].p50 < sal[rap].p50 { rap = i }
+    }
+    let mejor = sal[rap].p50
+    let ruta = Vec.with_capacity<u64>(sal.len())
+    for i in 0..sal.len() { ruta.push(principal(c, sal[i].tramos)) }
+    let puestas: Vec<u64> = []
+    for i in 0..sal.len() {
+        if sal[i].p50 > mejor * 1.6 + 420.0 { continue }
+        let repetida = sal[i].buses > 0 && puestas.find_index { q => sal[q].buses > 0 && ruta[q] == ruta[i] && sal[q].p50 <= sal[i].p50 + 240.0 }.is_some()
+        if !repetida && puestas.len() < n { puestas.push(i) }
+    }
+    let falta = puestas.find_index { q => q == rap }.is_none()
+    if falta {
+        let k = puestas.find_index { q => sal[q].buses > 0 && sal[rap].buses > 0 && ruta[q] == ruta[rap] } ?? std.num.max(puestas.len(), 1u64) - 1
+        if puestas.is_empty() { puestas.push(rap) } else { puestas[k] = rap }
+    }
+    for q in puestas { l.push(copia(sal[q])) }
+    if falta { l.sort_by { (x: rutas.Opcion, y: rutas.Opcion) -> Ordering => orden(x.pena, y.pena) } }
+    marcar(mut l)
+    l
+}
+
+/// Hasta `n` maneras de ir de A a B saliendo a `seg`, de la más cómoda a la menos.
+priv fn opciones_navegador(c: red.Red, a: red.Xz, b: red.Xz, seg: f64, n: u64) -> Vec<rutas.Opcion> {
+    let recto = std.f64.hypot(a.x - b.x, a.z - b.z)
+    let r = std.f64.min(1.3, std.f64.max(0.75, recto * 0.4))
+    let de = rutas.accesos(c, a.x, a.z, r, NAVEGADOR)
+    let ha = rutas.accesos(c, b.x, b.z, std.f64.min(r, 1.0), NAVEGADOR)
+    let j = Junto { sal: [], vistas: Set.new() }
+    let _ = meter(c, mut j, directas(c, a, b, seg))
+    let veto = Vec.filled(c.rutas.len(), false)
+    let u = meter(c, mut j, move rutas.buscar(c, de, seg, ha, 4, veto, NAVEGADOR).viajes)
+    for _ in 0..5u64 {
+        let .Some(x) = u else { break }
+        if x < veto.len() { veto[x] = true }
+        u = meter(c, mut j, move rutas.buscar(c, de, seg, ha, 4, veto, NAVEGADOR).viajes)
+    }
+    let libre: Vec<bool> = []
+    let _ = meter(c, mut j, move rutas.buscar(c, de, seg, ha, 2, libre, NAVEGADOR).viajes)
+    let sal = std.mem.take(mut j.sal)
+    for i in 0..sal.len() {
+        let (p10, p50, p90) = rutas.predecir(c, sal[i].tramos, seg, NAVEGADOR)
+        sal[i].p10 = p10
+        sal[i].p50 = p50
+        sal[i].p90 = p90
+        sal[i].pena = incomodidad(sal[i])
+    }
+    if recto < 2.2 {
+        let w = recto * red.PIE
+        let o = nueva_opcion([rutas.Tramo.Pie { seg: w, de: -1, a: -2 }], 0)
+        o.p10 = w * 0.9
+        o.p50 = w
+        o.p90 = w * 1.12
+        o.pena = incomodidad(o)
+        sal.push(move o)
+    }
+    escoger(c, sal, n)
+}

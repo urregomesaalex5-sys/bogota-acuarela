@@ -1,0 +1,7 @@
+/// Direcciones de Bogotá: entiende "Cra 7 # 40-62" o "KR 63 X AC 57R S" y las ubica con los cruces reales.
+Package {
+    name: "direcciones"
+    caps: []
+    deps: [Dep { name: "red" }]
+    test_caps: [.Fs, .Env, .Stdio]
+}

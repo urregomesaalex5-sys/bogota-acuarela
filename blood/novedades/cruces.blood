@@ -1,0 +1,571 @@
+// El índice de cruces reales y cómo se pone un texto en el mapa.
+namespace novedades
+
+/// Los cruces de `cruces.json`: para cada vía, con cuáles se cruza y en qué puntos.
+pub struct Mapa {
+    pub nombres: Nombres
+    priv ids: Map<str, u64>
+    priv claves: Vec<str>
+    priv cruces: Vec<Map<u64, Vec<red.Xz>>>
+}
+
+priv fn base91(b: u8) -> Option<u64> {
+    if b < 35 || b > 126 || b == 92 { return .None }
+    let v = (b - 35).to_u64()
+    .Some(if b > 92 { v - 1 } else { v })
+}
+
+priv fn par(f: str, j: u64) -> Option<u64> {
+    let .Some(a) = base91(f.byte(j)) else { return .None }
+    let .Some(b) = base91(f.byte(j + 1)) else { return .None }
+    .Some(a * 91 + b)
+}
+
+priv fn Mapa.id(mut m: Mapa, k: str) -> u64 {
+    if m.ids.lookup(k) is .Some(i) { return i }
+    let i = m.claves.len()
+    m.ids.insert(k.clone(), i)
+    m.claves.push(k.clone())
+    m.cruces.push(Map.new())
+    i
+}
+
+priv fn Mapa.poner(mut m: Mapa, a: u64, b: u64, p: red.Xz) {
+    m.cruces[a].push_entry(b, p)
+}
+
+pub fn Mapa.vacio() -> Mapa { Mapa { nombres: Nombres.new(), ids: Map.new(), claves: [], cruces: [] } }
+
+/// Lee `cruces.json`.
+pub fn Mapa.de_json(json: [u8]) -> Mapa fails { red.Malo } {
+    let v = std.json.decode_value_bytes(json, 16) catch {
+        std.json.Bad { .. } => fail red.Malo { que: "cruces.json está dañado" }
+    }
+    let m = Mapa.vacio()
+    if v.get_view("n") is .Some(n) {
+        if n is .Object { keys, values } {
+            for i in 0..keys.len() {
+                let slug = keys[i].clone()
+                m.nombres.indice.insert(slug.clone())
+                if !m.nombres.etiquetas.contains(slug) { m.nombres.etiquetas.insert(move slug, texto_de(values[i])) }
+            }
+        }
+    }
+    let vias: Vec<Vec<u64>> = []
+    if v.get_view("v") is .Some(lista) {
+        for s in elementos(lista) {
+            let ids: Vec<u64> = []
+            for k in texto_de(s).split("|") { ids.push(m.id(k)) }
+            vias.push(move ids)
+        }
+    }
+    let .Some(filas) = v.get_view("i") else { return m }
+    for fila in elementos(filas) {
+        let f = texto_de(fila)
+        if f.len() < 2 { continue }
+        let .Some(yo) = par(f, 0) else { continue }
+        let j: u64 = 2
+        while j + 6 <= f.len() {
+            let (.Some(otra), .Some(x), .Some(z)) = (par(f, j), par(f, j + 2), par(f, j + 4)) else { j += 6; continue }
+            if yo >= vias.len() || otra >= vias.len() { fail red.Malo { que: "cruces.json nombra una vía que no trae" } }
+            let p = red.Xz { x: x.to_f64() / 200.0 - 20.0, z: z.to_f64() / 200.0 - 22.0 }
+            for a in vias[yo] {
+                for b in vias[otra] {
+                    if a == b { continue }
+                    m.poner(a, b, p)
+                    m.poner(b, a, p)
+                }
+            }
+            j += 6
+        }
+    }
+    m
+}
+
+// ---------- geometría ----------
+
+/// `Math.round(n * 1000) / 1000`.
+pub fn milesimas(n: f64) -> f64 { redondo(n * 1000.0) / 1000.0 }
+
+/// `Math.round`: la mitad sube, también en negativos.
+pub fn redondo(n: f64) -> f64 {
+    let b = std.f64.floor(n)
+    if n - b >= 0.5 { b + 1.0 } else { b }
+}
+
+// `Math.hypot` de V8 redondea distinto que el de C: se calca para decidir igual en los bordes.
+pub fn dist(a: red.Xz, b: red.Xz) -> f64 {
+    let x = std.f64.abs(a.x - b.x)
+    let y = std.f64.abs(a.z - b.z)
+    let mayor = if x > y { x } else { y }
+    if mayor == 0.0 { return 0.0 }
+    let suma = 0.0
+    let sobra = 0.0
+    for v in [x, y] {
+        let n = v / mayor
+        let sumando = n * n - sobra
+        let total = suma + sumando
+        sobra = total - suma - sumando
+        suma = total
+    }
+    std.f64.sqrt(suma) * mayor
+}
+
+pub fn orden(a: f64, b: f64) -> Ordering {
+    if a < b { Ordering.Less } else if a > b { Ordering.Greater } else { Ordering.Equal }
+}
+
+@derive(Copy)
+priv struct Racimo {
+    c: red.Xz
+    n: u64
+}
+
+priv fn grupos(ps: [red.Xz], r: f64) -> Vec<Racimo> {
+    let g: Vec<Racimo> = []
+    for p in ps {
+        let esta = for i in 0..g.len() {
+            if dist(g[i].c, p) < r {
+                g[i].n += 1
+                let c = g[i].c
+                let n = g[i].n.to_f64()
+                g[i].c = red.Xz { x: c.x + (p.x - c.x) / n, z: c.z + (p.z - c.z) / n }
+                break true
+            }
+        } else {
+            false
+        }
+        if !esta { g.push(Racimo { c: p, n: 1 }) }
+    }
+    g
+}
+
+// ---------- claves ----------
+
+priv fn de_numero(k: str) -> Vec<str> {
+    match k {
+        "K14" => ["@caracas"].to_vec()
+        "K30" => ["@nqs"].to_vec()
+        "K45" => ["@autopista norte"].to_vec()
+        "K72" => ["@boyaca"].to_vec()
+        "K86" => ["@cali"].to_vec()
+        "K68" => ["@68"].to_vec()
+        "C26" => ["@dorado"].to_vec()
+        "C13" => ["@centenario", "@jimenez"].to_vec()
+        "C24" => ["@esperanza"].to_vec()
+        "C22s" => ["@primero mayo"].to_vec()
+        _ => []
+    }
+}
+
+priv fn ampliar(cl: [str]) -> Vec<str> {
+    let r: Vec<str> = []
+    for c in cl { r.push(c.clone()) }
+    for c in cl {
+        for d in de_numero(c) {
+            if !r.contains(d) { r.push(d.clone()) }
+        }
+    }
+    r
+}
+
+/// Cómo corre una vía: 'C' la cruzan carreras, 'K' la cruzan calles, 'X' ambas.
+priv fn fam_clave(k: str) -> u8 {
+    if k.is_empty() { return 'X' }
+    let t = k.byte(0)
+    if t == '@' {
+        return match k[1..k.len()].clone() {
+            "caracas" | "nqs" | "autopista norte" | "68" | "circunvalar" => 'K'
+            "dorado" | "centenario" | "jimenez" | "esperanza" | "medellin" | "chile" | "jose celestino mutis" => 'C'
+            _ => 'X'
+        }
+    }
+    if t == 'D' { 'C' } else if t == 'T' { 'K' } else { t }
+}
+
+// Posición de una vía en la numeración, para interpolar: "7A" va entre 7 y 8, el sur en negativo.
+priv fn valor(k: str) -> Option<f64> {
+    let .Some(c) = partir_clave(k) else { return .None }
+    let leido: Option<u64> = try std.num.parse_u64(c.numero)
+    let n = leido?
+    let v = n.to_f64()
+    if !c.letras.is_empty() { v += (c.letras.byte(0) - '@').to_f64() / 27.0 }
+    if c.bis.is_some() { v += 0.015 }
+    .Some(if c.sur || c.este { -v } else { v })
+}
+
+pub fn misma_via(a: Mencion, b: Mencion) -> bool {
+    let y = ampliar(b.claves)
+    ampliar(a.claves).any { k => y.contains(k) }
+}
+
+priv fn cruzan(a: Mencion, b: Mencion) -> bool {
+    if a.claves.len() == 0 || b.claves.len() == 0 { return false }
+    let fa = fam_clave(a.claves[0])
+    let fb = fam_clave(b.claves[0])
+    !misma_via(a, b) && (fa == 'X' || fb == 'X' || fa != fb || a.claves[0].byte(0) != b.claves[0].byte(0))
+}
+
+// ---------- cruces ----------
+
+@derive(Copy)
+pub struct Punto {
+    pub p: red.Xz
+    pub exacta: bool
+}
+
+priv fn Mapa.puntos(m: Mapa, x: [str], y: [str]) -> Vec<red.Xz> {
+    let ps: Vec<red.Xz> = []
+    for a in x {
+        let .Some(i) = m.ids.lookup(a) else { continue }
+        for b in y {
+            let .Some(j) = m.ids.lookup(b) else { continue }
+            if m.cruces[i].get_view(j) is .Some(l) {
+                for p in l { ps.push(p) }
+            }
+        }
+    }
+    ps
+}
+
+priv fn resolver(ps: [red.Xz]) -> Option<Punto> {
+    let g = grupos(ps, 0.2)
+    g.sort_by { a, b => b.n.cmp(a.n) }
+    if g.len() == 1 {
+        let c = g[0].c
+        let p = ps[0]
+        for q in ps {
+            if dist(q, c) < dist(p, c) { p = q }
+        }
+        let juntos = true
+        for q in ps {
+            if !(dist(q, p) < 0.15) { juntos = false }
+        }
+        return .Some(Punto { p, exacta: juntos })
+    }
+    for q in g {
+        // hay dos sitios lejanos con la misma dirección: no se adivina
+        if !(dist(q.c, g[0].c) < 0.9) { return .None }
+    }
+    .Some(Punto { p: g[0].c, exacta: false })
+}
+
+priv fn Mapa.ubicar_cruce(m: Mapa, a: [str], b: [str]) -> Option<Punto> {
+    // primero con las claves dichas, luego con sus equivalencias
+    let ps = m.puntos(a, b)
+    if ps.len() > 0 { return resolver(ps) }
+    let ca = ampliar(a)
+    let cb = ampliar(b)
+    let qs = m.puntos(ca, cb)
+    if qs.len() > 0 { return resolver(qs) }
+    if m.interpolar(ca, cb) is .Some(p) { return .Some(p) }
+    m.interpolar(cb, ca)
+}
+
+@derive(Copy)
+priv struct Vecino {
+    w: f64
+    p: red.Xz
+}
+
+// Sin cruce exacto: se estima entre los cruces de la numeración vecina.
+priv fn Mapa.interpolar(m: Mapa, via: [str], otra: [str]) -> Option<Punto> {
+    let k: str = ""
+    for c in otra {
+        if !c.starts_with("@") {
+            k = c.clone()
+            break
+        }
+    }
+    if k.is_empty() { return .None }
+    let v = valor(k) ?? 0.0
+    let f = fam_clave(k)
+    let pts: Vec<Vecino> = []
+    for a in via {
+        let fa = fam_clave(a)
+        if fa != 'X' && fa == f { continue }
+        let .Some(i) = m.ids.lookup(a) else { continue }
+        for j in m.cruces[i].keys_view() {
+            let b = m.claves[j].clone()
+            if b.starts_with("@") || fam_clave(b) != f { continue }
+            let .Some(w) = valor(b) else { continue }
+            if !(std.f64.abs(w - v) <= 4.0) || (w < 0.0) != (v < 0.0) { continue }
+            if m.cruces[i].get_view(j) is .Some(ps) {
+                for p in ps { pts.push(Vecino { w, p }) }
+            }
+        }
+    }
+    if pts.len() == 0 { return .None }
+    let izq = lado(pts, v, -1.0)
+    let der = lado(pts, v, 1.0)
+    let mejor = false
+    let costo = 0.0
+    let donde = red.Xz { x: 0.0, z: 0.0 }
+    for i in 0..std.num.min(izq.len(), 12u64) {
+        for j in 0..std.num.min(der.len(), 12u64) {
+            let a = izq[i]
+            let b = der[j]
+            let d = dist(a.p, b.p)
+            let h = b.w - a.w
+            if d > 0.35 * h + 0.35 || d > 1.2 { continue }
+            let c = h + d
+            if !mejor || c < costo {
+                mejor = true
+                costo = c
+                donde = if h != 0.0 {
+                    red.Xz { x: a.p.x + (b.p.x - a.p.x) * (v - a.w) / h, z: a.p.z + (b.p.z - a.p.z) * (v - a.w) / h }
+                } else {
+                    a.p
+                }
+            }
+        }
+    }
+    if mejor { return .Some(Punto { p: donde, exacta: false }) }
+    let u: Vec<Vecino> = []
+    for q in izq {
+        if std.f64.abs(q.w - v) <= 1.05 { u.push(q) }
+    }
+    for q in der {
+        if std.f64.abs(q.w - v) <= 1.05 { u.push(q) }
+    }
+    if u.len() == 0 { return .None }
+    u.sort_by { a, b => orden(std.f64.abs(a.w - v), std.f64.abs(b.w - v)) }
+    let ps: Vec<red.Xz> = []
+    for q in u { ps.push(q.p) }
+    if grupos(ps, 0.6).len() == 1 { .Some(Punto { p: u[0].p, exacta: false }) } else { .None }
+}
+
+priv fn lado(pts: [Vecino], v: f64, s: f64) -> Vec<Vecino> {
+    let o: Vec<Vecino> = []
+    for q in pts {
+        if s * (q.w - v) >= 0.0 { o.push(q) }
+    }
+    o.sort_by { a, b => orden(std.f64.abs(a.w - v), std.f64.abs(b.w - v)) }
+    o
+}
+
+// ---------- el texto en el mapa ----------
+
+/// Dónde pasa algo. Sin `p` es solo un nombre: se sabe qué vías son, no dónde.
+pub struct Lugar {
+    pub p: Option<red.Xz>
+    pub hasta: Option<red.Xz>
+    pub exacta: bool
+    pub via: Option<Mencion>
+    pub cruce: Option<Mencion>
+    pub etiqueta: str
+    /// Es una salida de la ciudad: un corredor, no un punto.
+    pub salida: bool
+}
+
+pub fn lugar_en(p: Option<red.Xz>, move etiqueta: str) -> Lugar {
+    Lugar { p, hasta: .None, exacta: false, via: .None, cruce: .None, etiqueta, salida: false }
+}
+
+pub fn a_milesimas(p: red.Xz) -> red.Xz { red.Xz { x: milesimas(p.x), z: milesimas(p.z) } }
+
+priv fn armar(a: Mencion, b: Mencion, r: Punto, c: Option<Mencion>, r2: Option<Punto>) -> Lugar {
+    let etiqueta = a.etiqueta.clone()
+    if c is .Some(x) {
+        etiqueta.push(" entre ")
+        etiqueta.push(b.etiqueta)
+        etiqueta.push(" y ")
+        etiqueta.push(x.etiqueta)
+    } else {
+        etiqueta.push(" con ")
+        etiqueta.push(b.etiqueta)
+    }
+    let o = lugar_en(.Some(a_milesimas(r.p)), move etiqueta)
+    o.exacta = r.exacta
+    o.via = .Some(a.clone())
+    o.cruce = .Some(b.clone())
+    if r2 is .Some(s) {
+        o.hasta = .Some(a_milesimas(s.p))
+        if !s.exacta { o.exacta = false }
+    }
+    o
+}
+
+// Dos cruces conocidos de la misma vía: un tramo.
+priv fn tramo(a: Mencion, b: Mencion, r: Punto, c: Mencion, s: Punto) -> Lugar {
+    armar(a, b, r, .Some(c.clone()), .Some(s))
+}
+
+priv fn sin_punto(a: Mencion, b: Mencion, move etiqueta: str) -> Lugar {
+    let o = lugar_en(.None, move etiqueta)
+    o.via = .Some(a.clone())
+    o.cruce = .Some(b.clone())
+    o
+}
+
+pub struct PatCruces {
+    con: Re
+    entre: Re
+    hasta: Re
+    desde: Re
+    desde_hasta: Re
+    altura: Re
+    frase_aparte: Re
+    y_otra: Re
+    placa: Re
+}
+
+pub fn PatCruces.new() -> PatCruces fails { regex.Refused } {
+    PatCruces {
+        con: re(r#"^[\s,"”»)]*(?:con|por|x|y|&|#|en|sobre|frente a|cerca de|a la altura de|a la altura del|altura de|altura|esquina|-|\/)?\s*(?:la|el|las|los)?\s*\z"#)?,
+        entre: re(r"(?-u:\b)entre\s*(?:la|el|las|los)?\s*\z")?,
+        hasta: re(r"^\s*(?:y|hasta|a)\s*(?:la|el|las|los)?\s*\z")?,
+        desde: re(r"(?-u:\b)desde\s*(?:la|el)?\s*\z")?,
+        desde_hasta: re(r"^\s*hasta\s*(?:la|el)?\s*\z")?,
+        altura: re(r"(?-u:\b)a la altura de\s*(?:la|el)?\s*\z")?,
+        frase_aparte: re(r"[.;]")?,
+        y_otra: re(r"^\s*(?:hasta|y)\s*(?:la|el)?\s*\z")?,
+        placa: re(r"(?i)^\s*(?:n[o°º]?\.?|#)\s*([0-9]{1,3})\s*([a-z]?)\s*(bis)?\s*(?:sur|este)?\s*-\s*[0-9]")?,
+    }
+}
+
+/// Todo lo que hace falta para leer un sitio en un texto.
+pub struct Sitios {
+    pub mapa: Mapa
+    pub vias: PatVias
+    pub pat: PatCruces
+}
+
+pub fn Sitios.menciones(s: Sitios, texto: str) -> Vec<Mencion> { s.vias.menciones(s.mapa.nombres, texto) }
+
+/// El sitio que dice un texto; `ctx` es la vía que ya venía nombrada en el párrafo.
+pub fn Sitios.ubicar(s: Sitios, texto: str, ctx: Option<Mencion>) -> Option<Lugar> {
+    let ms = s.menciones(texto)
+    let t = bajo(texto)
+    let m = s.mapa
+    let fallo: Option<Lugar> = .None
+    let i: u64 = 0
+    while i + 1 < ms.len() {
+        let k = i
+        i += 1
+        let h = trozo(t, ms[k].fin, ms[k + 1].ini)
+        let hay_c = k + 2 < ms.len()
+        let bc = if hay_c { trozo(t, ms[k + 1].fin, ms[k + 2].ini) } else { "" }
+        if hay_c && s.pat.entre.es(h) && largo(h) < 40 && (s.pat.hasta.es(bc) || ms[k + 2].de_plural) {
+            let r = m.ubicar_cruce(ms[k].claves, ms[k + 1].claves)
+            let q = m.ubicar_cruce(ms[k].claves, ms[k + 2].claves)
+            if r is .Some(u) && q is .Some(v) { return .Some(tramo(ms[k], ms[k + 1], u, ms[k + 2], v)) }
+            if r is .Some(u) {
+                let o = armar(ms[k], ms[k + 1], u, .None, .None)
+                o.exacta = false
+                return .Some(o)
+            }
+            if q is .Some(v) {
+                let o = armar(ms[k], ms[k + 2], v, .None, .None)
+                o.exacta = false
+                return .Some(o)
+            }
+            if fallo.is_none() {
+                let et = ms[k].etiqueta.clone()
+                et.push(" entre ")
+                et.push(ms[k + 1].etiqueta)
+                et.push(" y ")
+                et.push(ms[k + 2].etiqueta)
+                let o = lugar_en(.None, move et)
+                o.via = .Some(ms[k].clone())
+                fallo = .Some(o)
+            }
+            continue
+        }
+        if hay_c && s.pat.desde.es(h) && largo(h) < 40 && s.pat.desde_hasta.es(bc) {
+            let r = m.ubicar_cruce(ms[k].claves, ms[k + 1].claves)
+            let q = m.ubicar_cruce(ms[k].claves, ms[k + 2].claves)
+            if r is .Some(u) && q is .Some(v) { return .Some(tramo(ms[k], ms[k + 1], u, ms[k + 2], v)) }
+        }
+        let altura = s.pat.altura.es(h) && largo(h) < 60 && !s.pat.frase_aparte.es(h)
+        if (s.pat.con.es(h) || altura) && cruzan(ms[k], ms[k + 1]) {
+            let r = m.ubicar_cruce(ms[k].claves, ms[k + 1].claves)
+            // "X con Y y Z"
+            if r is .Some(u) && hay_c && s.pat.y_otra.es(bc) && !cruzan(ms[k + 1], ms[k + 2]) && !misma_via(ms[k + 1], ms[k + 2]) {
+                if m.ubicar_cruce(ms[k].claves, ms[k + 2].claves) is .Some(v) && dist(u.p, v.p) < 3.0 {
+                    return .Some(tramo(ms[k], ms[k + 1], u, ms[k + 2], v))
+                }
+            }
+            if r is .Some(u) { return .Some(armar(ms[k], ms[k + 1], u, .None, .None)) }
+            if fallo.is_none() {
+                let et = ms[k].etiqueta.clone()
+                et.push(" con ")
+                et.push(ms[k + 1].etiqueta)
+                fallo = .Some(sin_punto(ms[k], ms[k + 1], move et))
+            }
+        }
+    }
+    if fallo.is_some() { return fallo }
+    if ms.len() > 0 {
+        if s.por_placa(t, ms[0]) is .Some(o) { return .Some(o) }
+    }
+    // el párrafo ya decía la vía: "Camión varado en la carrera 120"
+    if ctx is .Some(c) && ms.len() > 0 && ms.len() < 3 {
+        if cruzan(c, ms[0]) {
+            if m.ubicar_cruce(c.claves, ms[0].claves) is .Some(u) { return .Some(armar(c, ms[0], u, .None, .None)) }
+            let et = c.etiqueta.clone()
+            et.push(" con ")
+            et.push(ms[0].etiqueta)
+            return .Some(sin_punto(c, ms[0], move et))
+        }
+    }
+    .None
+}
+
+// Una placa: "Calle 170 No 67 - 51".
+priv fn Sitios.por_placa(s: Sitios, t: str, a: Mencion) -> Option<Lugar> {
+    let resto = cola(t, a.fin)
+    let .Some(q) = s.pat.placa.primero(resto) else { return .None }
+    if a.claves.len() == 0 { return .None }
+    let f = fam_clave(a.claves[0])
+    if f == 'X' { return .None }
+    let k: str = if f == 'C' { "K" } else { "C" }.clone()
+    k.push(q.grupo(resto, 1))
+    let letra = q.grupo(resto, 2)
+    if !letra.is_empty() { k.push(std.text.from_scalar((letra.byte(0) - 32).to_u32())) }
+    if q.hay_grupo(3) { k.push("~") }
+    if f == 'K' && resto[0..corte_en(resto, 25)].contains("sur") { k.push("s") }
+    let etiqueta = s.mapa.nombres.etiqueta(k)
+    let b = Mencion { ini: 0, fin: 0, claves: [k], etiqueta, plural: false, de_plural: false }
+    let .Some(r) = s.mapa.ubicar_cruce(a.claves, b.claves) else { return .None }
+    let o = armar(a, b, r, .None, .None)
+    o.exacta = false
+    .Some(o)
+}
+
+// Referencias de las salidas de la ciudad: el extremo urbano de cada corredor.
+priv struct Salida {
+    claves: str
+    a: str
+    b: str
+}
+
+priv const SALIDAS: [Salida; 5] = [
+    Salida { claves: "C80|@medellin", a: "K114", b: "K120" },
+    Salida { claves: "C13|@centenario", a: "K116", b: "K128" },
+    Salida { claves: "@autopista sur", a: "K72D", b: "K75B" },
+    Salida { claves: "@autopista norte|K45", a: "C200", b: "C222" },
+    Salida { claves: "K7", a: "C187", b: "C200" }]
+
+pub fn Sitios.salida(s: Sitios, via: Mencion) -> Option<Lugar> {
+    for x in SALIDAS {
+        let cl = x.claves.split("|")
+        if !(via.claves.any { c => cl.contains(c) }) { continue }
+        let r = s.mapa.ubicar_cruce(cl, [x.a.clone()])
+        let q = s.mapa.ubicar_cruce(cl, [x.b.clone()])
+        if r.is_none() && q.is_none() { continue }
+        let o = lugar_en(.None, via.etiqueta.clone())
+        o.via = .Some(via.clone())
+        o.salida = true
+        if r is .Some(u) && q is .Some(v) {
+            o.p = .Some(a_milesimas(u.p))
+            o.hasta = .Some(a_milesimas(v.p))
+        } else if r is .Some(u) {
+            o.p = .Some(a_milesimas(u.p))
+        } else if q is .Some(v) {
+            o.p = .Some(a_milesimas(v.p))
+        }
+        return .Some(o)
+    }
+    .None
+}

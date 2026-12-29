@@ -1,0 +1,402 @@
+namespace vivo
+
+// Buses reportados con nombre de parada (fuente de Transmi por Croma): montarlos y medir su ritmo.
+
+// Como `llano` de nucleo.js: descompone (NFD), quita las tildes y deja minúsculas y dígitos.
+priv fn llano_js(s: str) -> str {
+    let o = ""
+    for c in s.chars() {
+        let u: u32 = c
+        if u < 128 {
+            let m: u32 = std.text.lower_char(c)
+            if (m >= 'a' && m <= 'z') || (m >= '0' && m <= '9') { o.push_byte(m.to_u8() & 127) }
+        } else {
+            let lo: u64 = 0
+            let hi = PLANOS_DE.len()
+            while lo < hi {
+                let k = (lo + hi) / 2
+                if PLANOS_DE[k].to_u32() < u { lo = k + 1 } else { hi = k }
+            }
+            if lo < PLANOS_DE.len() && PLANOS_DE[lo].to_u32() == u { o.push_byte(PLANOS_A.byte(lo) & 127) }
+        }
+    }
+    o
+}
+
+/// Lo que `encarrila` precalcula una vez por red.
+pub struct Indice {
+    porcodigo: Map<str, Vec<u64>>
+    paradas: Vec<str>
+    rutas: Vec<str>
+}
+
+pub fn Indice.new(c: red.Red) -> Indice {
+    let porcodigo: Map<str, Vec<u64>> = Map.new()
+    for i in 0..c.rutas.len() { porcodigo.push_entry(c.rutas[i].codigo.clone(), i) }
+    Indice { porcodigo, paradas: c.par.map { s => llano_js(s) }, rutas: c.rutas.map { r => llano_js(r.nombre) } }
+}
+
+/// Un bus reportado: posición en km, código y nombre de su ruta y nombre de la parada que sigue ("" si falta).
+pub struct Visto {
+    pub x: f64
+    pub z: f64
+    pub cod: str
+    pub nom: str
+    pub sig: str
+}
+
+/// Patrón, tramo, fracción de distancia del tramo y separación en km.
+@derive(Copy)
+pub struct Enc {
+    pub p: u64
+    pub j: u64
+    pub g: f64
+    pub d: f64
+}
+
+/// Monta un bus visto en el recorrido de su ruta. `antes` es el patrón donde iba ese mismo viaje.
+pub fn encarrila(c: red.Red, t: Trazado, n: Indice, v: Visto, antes: Option<u64>) -> Option<Enc> {
+    let .Some(rutas) = n.porcodigo.get_view(v.cod) else { return .None }
+    let sig = llano_js(v.sig)
+    let nom = llano_js(v.nom)
+    let hay = false
+    let m = Enc { p: 0, j: 0, g: 0.0, d: 0.0 }
+    let mejor = 0.5
+    for r in rutas {
+        let otra = if !nom.is_empty() && !n.rutas[r].contains(nom) { 0.06 } else { 0.0 }
+        for p in c.rutas[r].pats {
+            let viajes = c.pats[p].v[c.dia].s.len().to_f64()
+            let base = otra + if viajes > 0.0 { 0.02 / (1.0 + viajes / 20.0) } else { 0.05 } + if antes is .Some(q) && q == p { -0.05 } else { 0.0 }
+            let ns = c.pats[p].s.len()
+            for j in 0..c.pats[p].e.len() {
+                let e = c.pats[p].e[j]
+                let a = c.e0[e]
+                let b = c.e0[e + 1]
+                let pn = if sig.is_empty() {
+                    0.0
+                } else if n.paradas[c.pats[p].s[j + 1]] == sig {
+                    0.0
+                } else if n.paradas[c.pats[p].s[j]] == sig || (j + 2 < ns && n.paradas[c.pats[p].s[j + 2]] == sig) {
+                    0.03
+                } else {
+                    0.12
+                }
+                if base + pn >= mejor { continue }
+                for k in a + 1..b {
+                    let x = t.x[k - 1].to_f64()
+                    let z = t.z[k - 1].to_f64()
+                    let dx = t.x[k].to_f64() - x
+                    let dz = t.z[k].to_f64() - z
+                    let l = dx * dx + dz * dz
+                    let f = if l > 0.0 { std.f64.min(1.0, std.f64.max(0.0, ((v.x - x) * dx + (v.z - z) * dz) / l)) } else { 0.0 }
+                    let d = std.f64.hypot(x + dx * f - v.x, z + dz * f - v.z)
+                    let q = d + base + pn
+                    if q < mejor {
+                        mejor = q
+                        hay = true
+                        let largo = t.ec[b - 1].to_f64()
+                        let antes_de = t.ec[k - 1].to_f64()
+                        m = Enc { p, j, g: if largo > 0.0 { (antes_de + (t.ec[k].to_f64() - antes_de) * f) / largo } else { 0.0 }, d }
+                    }
+                }
+            }
+        }
+    }
+    if hay && m.d < 0.15 { .Some(m) } else { .None }
+}
+
+// ---------- ritmo real ----------
+
+/// Un vehículo en una foto de la fuente. Los ids se guardan como vienen en el JSON ("" si faltan).
+/// `cuando` en minutos desde 1970 (NaN si la fecha falta o no es RFC 3339).
+pub struct Foto {
+    pub vehiculo: str
+    pub viaje: str
+    pub parada: Option<str>
+    pub lat: f64
+    pub lon: f64
+    pub cuando: f64
+}
+
+priv fn minutos(s: str) -> f64 {
+    try {
+        let t = std.time.parse_rfc3339(s)?
+        (t.ns / 1000000).to_f64() / 60000.0
+    } catch {
+        std.Malformed { .. } => std.f64.NAN
+    }
+}
+
+priv fn foto(q: std.json.Cursor) -> Foto fails { std.json.Bad } {
+    let f = Foto { vehiculo: "", viaje: "", parada: .None, lat: std.f64.NAN, lon: std.f64.NAN, cuando: std.f64.NAN }
+    let it = q
+    while it.next_field()? is .Some(c) {
+        let tipo = c.value.kind()?
+        let llave = c.key_str()?
+        if llave == "vehicle_id" {
+            f.vehiculo = std.text.from_utf8_lossy(c.value.raw()?)
+        } else if llave == "trip_id" {
+            f.viaje = std.text.from_utf8_lossy(c.value.raw()?)
+        } else if llave == "stop_name" {
+            f.parada = if tipo is .Str { .Some(c.value.as_str()?) } else { .None }
+        } else if llave == "latitude" {
+            f.lat = if tipo is .Number { c.value.as_f64()? } else { std.f64.NAN }
+        } else if llave == "longitude" {
+            f.lon = if tipo is .Number { c.value.as_f64()? } else { std.f64.NAN }
+        } else if llave == "reported_at" {
+            f.cuando = if tipo is .Str { minutos(c.value.as_str()?) } else { std.f64.NAN }
+        }
+    }
+    f
+}
+
+priv fn vehiculos(json: [u8]) -> Option<Vec<Foto>> fails { std.json.Bad } {
+    let .Some(lista) = std.json.Cursor.new(json).get_field("vehicles")? else { return .None }
+    if !(lista.kind()? is .Array) { return .None }
+    let o: Vec<Foto> = []
+    let it = lista
+    while it.next_elem()? is .Some(q) {
+        if q.kind()? is .Object { o.push(foto(q)?) }
+    }
+    .Some(move o)
+}
+
+/// Lee `{"vehicles":[...]}`. `.None` si no es eso.
+pub fn Foto.lee(json: [u8]) -> Option<Vec<Foto>> {
+    try { vehiculos(json)? } catch { std.json.Bad { .. } => .None }
+}
+
+/// Minutos que hoy toma un tramo (`min`) frente a los del horario (`antes`).
+@derive(Copy)
+pub struct Ritmo {
+    pub min: f64
+    pub antes: f64
+    pub buses: u64
+    pub n: u64
+}
+
+/// Una parte de una opción de viaje: a pie (`seg`) o en bus (patrón `p`, viaje `i`, de la parada `de` a la `a`).
+pub struct Parte {
+    pub bus: bool
+    pub seg: f64
+    pub p: u64
+    pub i: u64
+    pub de: u64
+    pub a: u64
+    pub real: Option<Ritmo>
+}
+
+@derive(Copy)
+priv struct Vertice {
+    x: f64
+    z: f64
+    min: f64
+    j: f64
+}
+
+@derive(Copy)
+priv struct Avance {
+    a: f64
+    b: f64
+    dt: f64
+}
+
+// Minuto de horario en que va un bus de la foto, buscando cerca de la parada que dice que sigue.
+priv fn minuto_de(c: red.Red, pts: [Vertice], p: u64, v: Foto) -> Option<f64> {
+    let .Some(parada) = v.parada else { return .None }
+    let n = c.pats[p].s.len()
+    let js: u64 = 0
+    while js < n && c.par[c.pats[p].s[js]] != parada { js += 1 }
+    if js == n { return .None }
+    let s = red.a_xz(v.lat, v.lon)
+    let d = 0.15
+    let t: Option<f64> = .None
+    for q in pts {
+        if std.f64.abs(q.j + 1.0 - js.to_f64()) > 1.0 { continue }
+        let g = std.f64.hypot(q.x - s.x, q.z - s.z)
+        if g < d {
+            d = g
+            t = .Some(q.min)
+        }
+    }
+    t
+}
+
+/// Con dos fotos de los buses reales mide cuántos minutos de horario avanzan por minuto de reloj, por partes
+/// del recorrido. `.None` si ningún bus sirve para medir o el tramo no existe.
+pub fn ritmo_real(c: red.Red, t: Trazado, q: Parte, f0: [Foto], f1: [Foto]) -> Option<Ritmo> {
+    if q.p >= c.pats.len() || q.i >= c.pats[q.p].v[c.dia].k.len() || q.de >= c.pats[q.p].s.len() || q.a >= c.pats[q.p].s.len() { return .None }
+    let p = q.p
+    let k = c.pats[p].v[c.dia].k[q.i]
+    let pts: Vec<Vertice> = []
+    for j in 0..c.pats[p].e.len() {
+        let e = c.pats[p].e[j]
+        let largo = t.el[e].to_f64()
+        let ua = f32x(c.pats[p].a[j])
+        let du = f32x(c.pats[p].a[j + 1]) - ua
+        for i in c.e0[e]..c.e0[e + 1] {
+            pts.push(Vertice { x: t.x[i].to_f64(), z: t.z[i].to_f64(), min: (ua + du * t.ec[i].to_f64() / largo) * k / 60.0, j: j.to_f64() })
+        }
+    }
+    let vistos: Vec<Avance> = []
+    for v in f0 {
+        let h: u64 = 0
+        while h < f1.len() && !(f1[h].vehiculo == v.vehiculo && f1[h].viaje == v.viaje) { h += 1 }
+        if h == f1.len() { continue }
+        let dt = f1[h].cuando - v.cuando
+        let .Some(a) = minuto_de(c, pts, p, v) else { continue }
+        let .Some(b) = minuto_de(c, pts, p, f1[h]) else { continue }
+        if dt < 0.7 || b < a - 1.0 { continue }
+        vistos.push(Avance { a, b, dt })
+    }
+    if vistos.is_empty() { return .None }
+    let t0 = f32x(c.pats[p].a[q.de]) * k / 60.0
+    let t1 = f32x(c.pats[p].a[q.a]) * k / 60.0
+    let nuevo = 0.0
+    let n: u64 = 0
+    let m = std.f64.max(1.0, std.f64.floor((t1 - t0) / 12.0 + 0.5))
+    for i in 0..m.to_u64() {
+        let x0 = t0 + (t1 - t0) * i.to_f64() / m
+        let x1 = t0 + (t1 - t0) * (i + 1).to_f64() / m
+        let av = 4.0
+        let mi = 4.0
+        for r in vistos {
+            let u = (r.a + r.b) / 2.0
+            if u > x0 - 4.0 && u < x1 + 4.0 {
+                av += r.b - r.a
+                mi += r.dt
+                n += 1
+            }
+        }
+        let v = av / mi
+        nuevo += (x1 - x0) / if v < 0.5 { 0.5 } else if v > 2.0 { 2.0 } else { v }
+    }
+    .Some(Ritmo { min: nuevo, antes: t1 - t0, buses: vistos.len(), n })
+}
+
+// ---------- corregir las opciones ----------
+
+/// Una opción de viaje. `id` es libre para que quien llama la reconozca después de reordenar.
+pub struct Opcion {
+    pub id: u64
+    pub partes: Vec<Parte>
+    pub buses: u64
+    pub p10: f64
+    pub p50: f64
+    pub p90: f64
+    pub pena: f64
+    pub vivo: Option<f64>
+    pub medidas: u64
+    pub rapida: bool
+    pub segura: bool
+    pub directa: bool
+    pub comoda: bool
+}
+
+/// Las dos fotos de una ruta; `.None` si no se pudo tomar.
+pub struct Fotos {
+    pub codigo: str
+    pub antes: Option<Vec<Foto>>
+    pub despues: Option<Vec<Foto>>
+}
+
+// incomodidad en segundos: cada transbordo cuesta 5 min y caminar pesa la mitad más
+priv fn pena(o: Opcion) -> f64 {
+    let w = 0.0
+    for q in o.partes { if !q.bus { w += q.seg } }
+    o.p50 + std.f64.max(0.0, o.buses.to_f64() - 1.0) * 300.0 + w * 0.5
+}
+
+priv fn medir(c: red.Red, t: Trazado, q: Parte, fotos: [Fotos]) -> Option<Ritmo> {
+    if q.p >= c.pats.len() { return .None }
+    let codigo = c.codigo(q.p)
+    for f in fotos {
+        if f.codigo == codigo {
+            let .Some(a) = f.antes else { return .None }
+            let .Some(b) = f.despues else { return .None }
+            return ritmo_real(c, t, q, a, b)
+        }
+    }
+    .None
+}
+
+// El orden de `Array.sort` de V8 para listas cortas (racha inicial y luego inserción binaria). Con tiempos
+// normales es un orden estable cualquiera; se copia para que un NaN no cambie el resultado frente al original.
+priv fn ordenar(mut l: Vec<Opcion>) {
+    let n = l.len()
+    if n < 2 { return }
+    let fin: u64 = 2
+    let baja = l[1].pena - l[0].pena < 0.0
+    while fin < n && (l[fin].pena - l[fin - 1].pena < 0.0) == baja { fin += 1 }
+    if baja {
+        for i in 0..fin / 2 { l.swap(i, fin - 1 - i) }
+    }
+    for i in fin..n {
+        let lo: u64 = 0
+        let hi = i
+        while lo < hi {
+            let m = (lo + hi) / 2
+            if l[i].pena - l[m].pena < 0.0 { hi = m } else { lo = m + 1 }
+        }
+        let j = i
+        while j > lo {
+            l.swap(j, j - 1)
+            j -= 1
+        }
+    }
+}
+
+priv fn marcar(mut l: Vec<Opcion>) {
+    if l.is_empty() { return }
+    let rapida: u64 = 0
+    let segura: u64 = 0
+    let directa: u64 = 0
+    for i in 1..l.len() {
+        if l[i].p50 < l[rapida].p50 { rapida = i }
+        if l[i].p90 < l[segura].p90 { segura = i }
+        if l[i].buses < l[directa].buses || (l[i].buses == l[directa].buses && l[i].p50 < l[directa].p50) { directa = i }
+    }
+    l[rapida].rapida = true
+    l[segura].segura = true
+    for i in 0..l.len() {
+        if l[i].buses > l[directa].buses {
+            l[directa].directa = true
+            break
+        }
+    }
+    l[0].comoda = true
+}
+
+/// Corrige los tiempos de las opciones con los buses reales, las reordena y vuelve a marcarlas.
+pub fn con_vivo(c: red.Red, t: Trazado, mut l: Vec<Opcion>, fotos: [Fotos]) {
+    for i in 0..l.len() {
+        let d = 0.0
+        let n: u64 = 0
+        for h in 0..l[i].partes.len() {
+            if !l[i].partes[h].bus { continue }
+            let real = medir(c, t, l[i].partes[h], fotos)
+            if real is .Some(r) && r.n > 0 {
+                d += (r.min - r.antes) * 60.0
+                n += 1
+            }
+            l[i].partes[h].real = real
+        }
+        if l[i].vivo is .Some(antes) {
+            l[i].p10 -= antes
+            l[i].p50 -= antes
+            l[i].p90 -= antes
+        }
+        l[i].vivo = .Some(d)
+        l[i].medidas = n
+        l[i].p10 += d
+        l[i].p50 += d
+        l[i].p90 += d
+        l[i].pena = pena(l[i])
+        l[i].rapida = false
+        l[i].segura = false
+        l[i].directa = false
+        l[i].comoda = false
+    }
+    ordenar(mut l)
+    marcar(mut l)
+}

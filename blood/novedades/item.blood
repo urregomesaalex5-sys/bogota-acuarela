@@ -1,0 +1,95 @@
+// Lo que sale: una novedad lista para pintar.
+namespace novedades
+
+pub struct Item {
+    pub tipo: str
+    pub clase: str
+    pub titulo: str
+    pub detalle: str
+    pub exacta: Option<bool>
+    pub hora: Option<str>
+    pub activo: bool
+    pub fuente: str
+    pub url: str
+    pub p: Option<red.Xz>
+    pub hasta: Option<red.Xz>
+    /// Milímetros de la última medición, en los items de lluvia.
+    pub mm: Option<f64>
+    /// Rutas afectadas, en los desvíos de TransMilenio.
+    pub rutas: Option<Vec<str>>
+}
+
+/// Lo que toda novedad trae escrito.
+pub struct Escrito {
+    pub clase: str
+    pub titulo: str
+    pub detalle: str
+    pub fuente: str
+    pub url: str
+}
+
+pub fn item(move e: Escrito) -> Item {
+    let Escrito { clase, titulo, detalle, fuente, url } = e
+    Item { tipo: "aviso", clase, titulo, detalle, exacta: .None, hora: .None, activo: true, fuente, url, p: .None, hasta: .None, mm: .None, rutas: .None }
+}
+
+/// Une los detalles en una frase que termina en punto.
+pub fn cierra(d: [str]) -> str {
+    if d.len() == 0 { return "" }
+    let o: str = ""
+    for i in 0..d.len() {
+        if i > 0 { o.push(". ") }
+        o.push(d[i])
+    }
+    let s = o.replace(".. ", ". ")
+    if !s.ends_with(".") { s.push(".") }
+    s
+}
+
+priv fn campo_txt(mut o: std.bytes.Bytes, nombre: str, v: str) {
+    o.push_str(nombre)
+    o.push_str(std.json.encode(v))
+}
+
+priv fn punto(mut o: std.bytes.Bytes, a: f64, b: f64) {
+    o.push_str("${a},${b}")
+}
+
+pub fn Item.json(it: Item, mut o: std.bytes.Bytes) {
+    campo_txt(mut o, "{\"tipo\":", it.tipo)
+    campo_txt(mut o, ",\"clase\":", it.clase)
+    campo_txt(mut o, ",\"titulo\":", it.titulo)
+    campo_txt(mut o, ",\"detalle\":", it.detalle)
+    o.push_str(",\"precision\":")
+    match it.exacta {
+        .Some(true) => o.push_str("\"exacta\"")
+        .Some(false) => o.push_str("\"aproximada\"")
+        .None => o.push_str("null")
+    }
+    o.push_str(",\"hora\":")
+    if it.hora is .Some(h) { o.push_str(std.json.encode(h)) } else { o.push_str("null") }
+    o.push_str(if it.activo { ",\"activo\":true" } else { ",\"activo\":false" })
+    campo_txt(mut o, ",\"fuente\":{\"nombre\":", it.fuente)
+    campo_txt(mut o, ",\"url\":", it.url)
+    o.push_str("}")
+    if it.rutas is .Some(r) {
+        o.push_str(",\"rutas\":[")
+        for i in 0..r.len() {
+            if i > 0 { o.push_str(",") }
+            o.push_str(std.json.encode(r[i]))
+        }
+        o.push_str("]")
+    }
+    if it.p is .Some(p) {
+        o.push_str(",\"x\":${p.x},\"z\":${p.z}")
+    }
+    if it.mm is .Some(mm) {
+        if std.f64.is_finite(mm) { o.push_str(",\"mm\":${mm}") } else { o.push_str(",\"mm\":null") }
+    }
+    if it.hasta is .Some(h) {
+        o.push_str(",\"hasta\":[")
+        punto(mut o, h.x, h.z)
+        o.push_str("]")
+    }
+    o.push_str("}")
+}

@@ -1,0 +1,295 @@
+// Lluvia de las estaciones del IDIGER, eventos de la agenda y sitios nombrados por su nombre.
+namespace novedades
+
+priv fn es_minuscula(c: u32) -> bool { (c >= 'a' && c <= 'z') || c == 0xb5 || (c >= 0xdf && c <= 0xff && c != 0xf7) }
+
+priv fn es_mayuscula(c: u32) -> bool { (c >= 'A' && c <= 'Z') || (c >= 0xc0 && c <= 0xde && c != 0xd7) }
+
+priv fn empieza_palabra(c: u32) -> bool {
+    (c >= 'a' && c <= 'z') || c == 0xe1 || c == 0xe9 || c == 0xed || c == 0xf3 || c == 0xfa || c == 0xf1
+}
+
+priv fn va_en_grito(c: u32) -> bool {
+    (c >= 'A' && c <= 'Z') || c == 0xc1 || c == 0xc9 || c == 0xcd || c == 0xd3 || c == 0xda || c == 0xd1
+}
+
+// Las estaciones vienen "EN MAYÚSCULAS"; se escriben como nombres.
+priv fn titular(s: str) -> str {
+    let cs: Vec<u32> = []
+    for ch in s.chars() {
+        let c: u32 = ch
+        cs.push(c)
+    }
+    let o = std.bytes.Bytes.with_capacity(s.len())
+    if !(cs.any { c => es_minuscula(c) }) {
+        let previo: u32 = ' '
+        for c in cs {
+            let bajada = if es_mayuscula(c) { c + 32 } else { c }
+            let sube = (es_espacio(previo) || previo == '(') && empieza_palabra(bajada)
+            o.push_str(std.text.from_scalar(if sube { bajada - 32 } else { bajada }))
+            previo = bajada
+        }
+    } else {
+        let i: u64 = 0
+        while i < cs.len() {
+            let j = i
+            while j < cs.len() && va_en_grito(cs[j]) { j += 1 }
+            if j - i >= 3 {
+                o.push_str(std.text.from_scalar(cs[i]))
+                for k in i + 1..j { o.push_str(std.text.from_scalar(cs[k] + 32)) }
+                i = j
+            } else {
+                let hasta = std.num.max(j, i + 1)
+                for k in i..hasta { o.push_str(std.text.from_scalar(cs[k])) }
+                i = hasta
+            }
+        }
+    }
+    o.into_str_lossy()
+}
+
+priv fn o_cero(n: f64) -> f64 { if n != n { 0.0 } else { n } }
+
+// `a > 'AAAA-MM-DD'` como en JavaScript: listas y objetos se comparan como texto; números y
+// booleanos, nunca.
+priv fn contra(v: std.json.Value, hoy: str) -> Ordering {
+    match v {
+        .Str { .. } | .List { .. } | .Object { .. } => std.text.cmp(texto_de(v), hoy)
+        _ => Ordering.Equal
+    }
+}
+
+priv struct Estacion {
+    s: std.json.Value
+    cuando: Option<i64>
+}
+
+/// La respuesta de `idiger_sab_rainfall`.
+pub fn Lector.lluvia(l: Lector, d: std.json.Value, cuando: i64) -> Vec<Item> fails { Ilegible } {
+    let fuente: str = "IDIGER, red de lluvia"
+    let url: str = "https://www.idiger.gov.co/"
+    let al_dia: Vec<Estacion> = []
+    for s in elementos(campo(d, "stations")) {
+        if s.is_null() { fail Ilegible {} }
+        let t = fecha_de(campo(s, "updated_at"))
+        let vieja = match t {
+            .Some(x) => x != 0 && std.num.max(cuando - x, x - cuando) >= 3 * HORA
+            .None => false
+        }
+        if !vieja { al_dia.push(Estacion { s: s.clone(), cuando: t }) }
+    }
+    let ultima: i64 = 0
+    let llueve: Vec<u64> = []
+    for i in 0..al_dia.len() {
+        ultima = std.num.max(ultima, al_dia[i].cuando ?? 0)
+        let s = al_dia[i].s.clone()
+        let lat = campo(s, "latitude")
+        if campo(s, "raining") is .Bool { value: true } && std.f64.is_finite(numero_de(lat)) && s.get_view("longitude").is_some() && std.f64.is_finite(numero_de(campo(s, "longitude"))) && cierto(lat) {
+            llueve.push(i)
+        }
+    }
+    if al_dia.len() == 0 { return [] }
+    if llueve.len() == 0 {
+        let o = item(Escrito { clase: "lluvia", titulo: "No llueve en Bogotá en este momento", detalle: "Ninguna de las ${al_dia.len()} estaciones al día reporta lluvia.", fuente: fuente.clone(), url: url.clone() })
+        if ultima != 0 { o.hora = .Some(iso_bog(ultima)) }
+        return [o]
+    }
+    let o: Vec<Item> = []
+    for i in llueve {
+        let s = al_dia[i].s.clone()
+        let p = red.a_xz(numero_de(campo(s, "latitude")), numero_de(campo(s, "longitude")))
+        let mm = o_cero(numero_de(campo(s, "rain_mm")))
+        let nombre: str = "Llueve en "
+        nombre.push(titular(limpio(texto_de(campo(s, "station")), 50)))
+        let det: str = if mm != 0.0 { "${numero_txt(mm)} mm en la última medición. " } else { "" }
+        det.push("Acumulado de hoy: ${numero_txt(o_cero(numero_de(campo(s, "accumulated_today_mm"))))} mm.")
+        let it = item(Escrito { clase: "lluvia", titulo: nombre, detalle: det, fuente: fuente.clone(), url: url.clone() })
+        it.tipo = "lluvia"
+        it.p = .Some(a_milesimas(p))
+        it.mm = .Some(mm)
+        it.exacta = .Some(true)
+        if al_dia[i].cuando is .Some(t) { it.hora = .Some(iso_bog(t)) }
+        o.push(it)
+    }
+    o
+}
+
+// ---------- lugares por su nombre ----------
+
+priv const SEDES: str = "Centro Felicidad|Parque|Plaza|Plazoleta|Teatro|Biblioteca(?: P[uú]blica)?|Museo|Planetario|Cinemateca|Auditorio|Movistar Arena|Coliseo|Estadio|Jard[ií]n Bot[aá]nico|Galer[ií]a|Maloka|Corferias|Monserrate|Casa"
+
+pub struct PatLugares {
+    portal: Re
+    es_portal: Re
+    sede: Re
+    articulo: Re
+    conocida: Re
+    conocida_evento: Re
+    hora: Re
+    barrio: Re
+}
+
+pub fn PatLugares.new() -> PatLugares fails { regex.Refused } {
+    let sede: str = "(?:"
+    sede.push(SEDES)
+    sede.push(r")(?:\s+(?:de|del|la|el|las|los|[A-ZÁÉÍÓÚÑ][A-Za-z0-9_áéíóúñ]*)){0,6}")
+    PatLugares {
+        portal: re(r"(?i)(?-u:\b)(portal|estacion(?: de transmilenio)?)\s+((?:[A-ZÁÉÍÓÚÑ0-9][A-Za-z0-9_áéíóúñ.]*)(?:\s+(?:de|del|la|el|las|los|[A-ZÁÉÍÓÚÑ0-9][A-Za-z0-9_áéíóúñ.]*)){0,4})")?,
+        es_portal: re(r"(?i)^portal")?,
+        sede: re(sede)?,
+        articulo: re(r"(?i)\s+(?:de|del|la|el|las|los)\z")?,
+        conocida: re(r"(?i)maloka|corferias|monserrate")?,
+        conocida_evento: re(r"(?i)maloka|corferias|monserrate|planetario|cinemateca")?,
+        hora: re(r"^([0-9]{1,2}):([0-9]{2})")?,
+        barrio: re(r"(?-u:\b)(?:El|La) (Tunal|Sim[oó]n Bol[ií]var|Campin|Camp[ií]n)(?-u:\b)")?,
+    }
+}
+
+priv fn Lector.sedes(l: Lector, texto: str) -> Vec<str> {
+    let o: Vec<str> = []
+    for m in l.pg.sede.todos(texto) { o.push(l.pg.articulo.cambiar(trozo(texto, m.ini, m.fin), "", false)) }
+    o
+}
+
+priv fn aqui(p: red.Xz, move etiqueta: str) -> Lugar { lugar_en(.Some(a_milesimas(p)), move etiqueta) }
+
+/// "Portal Américas" o "Teatro Colón" cuando el texto no da vías.
+pub fn Lector.sitio(l: Lector, f: str) -> Option<Lugar> {
+    let p = l.pg
+    if p.portal.primero(f) is .Some(m) {
+        let n = p.articulo.cambiar(limpio(m.grupo(f, 2), 50), "", false)
+        let nombre: str = if p.es_portal.es(m.grupo(f, 1)) { "Portal " } else { "" }.clone()
+        nombre.push(n)
+        let hallados = l.tablas.paraderos(nombre)
+        if hallados.len() == 1 { return .Some(aqui(hallados[0], move nombre)) }
+    }
+    for n in l.sedes(f) {
+        if !n.contains(" ") && !p.conocida.es(n) { continue }
+        if l.tablas.lugar(n) is .Some(q) { return .Some(aqui(q, n.clone())) }
+    }
+    .None
+}
+
+// ---------- eventos ----------
+
+priv fn PatLugares.minutos(p: PatLugares, v: std.json.Value) -> Option<i64> {
+    let s = if cierto(v) { texto_de(v) } else { "" }
+    let .Some(m) = p.hora.primero(s) else { return .None }
+    let h: Option<i64> = try std.num.parse_i64(m.grupo(s, 1))
+    let min: Option<i64> = try std.num.parse_i64(m.grupo(s, 2))
+    .Some(h? * 60 + min?)
+}
+
+priv struct Sede {
+    p: Option<red.Xz>
+    nombre: str
+    exacta: bool
+}
+
+priv fn Lector.donde(l: Lector, e: std.json.Value, nombre: str) -> Sede {
+    let venue = campo(e, "venue")
+    let s = Sede { p: .None, nombre: limpio(texto_de(venue), 80), exacta: true }
+    if !s.nombre.is_empty() { s.p = l.tablas.lugar(s.nombre) }
+    let dir = campo(e, "address")
+    if s.p.is_none() && cierto(dir) {
+        let limpia = limpio(texto_de(dir), 160)
+        let hallado = false
+        if l.sitios.ubicar(limpia, .None) is .Some(q) && q.p.is_some() {
+            s.p = q.p
+            s.exacta = q.exacta
+            hallado = true
+        }
+        if !hallado { s.p = l.tablas.lugar(limpia) }
+    }
+    if s.p.is_some() || !s.nombre.is_empty() { return s }
+    for n in l.sedes(nombre) {
+        if !n.contains(" ") && !l.pg.conocida_evento.es(n) { continue }
+        if l.tablas.lugar(n) is .Some(q) {
+            return Sede { p: .Some(q), nombre: n.clone(), exacta: false }
+        }
+    }
+    if l.pg.barrio.primero(nombre) is .Some(m) {
+        let barrio = m.grupo(nombre, 1)
+        let a: str = "Parque El "
+        a.push(barrio)
+        let b: str = "Parque "
+        b.push(barrio)
+        for candidato in [a, b, trozo(nombre, m.ini, m.fin)] {
+            if l.tablas.lugar(candidato) is .Some(q) {
+                let sector: str = "sector "
+                sector.push(barrio)
+                return Sede { p: .Some(q), nombre: sector, exacta: false }
+            }
+        }
+    }
+    s
+}
+
+// `+f.slice(8) + ' de ' + NMES[+f.slice(5, 7) - 1]`, con lo que venga.
+priv fn dia_escrito(f: str) -> str {
+    let d = numero_de(std.json.Value.Str { value: cola(f, corte_en(f, 8)) })
+    let m = numero_de(std.json.Value.Str { value: trozo(f, corte_en(f, 5), corte_en(f, 7)) })
+    let dia: str = if d != d { "NaN" } else { numero_txt(d) }
+    let mes: str = if m >= 1.0 && m <= 12.0 && m == std.f64.floor(m) { NMES[(m.to_i64() - 1).to_u64()] } else { "undefined" }.clone()
+    dia.push(" de ")
+    dia.push(mes)
+    dia
+}
+
+/// La respuesta de `bogota_agenda_events_search`.
+pub fn Lector.eventos(l: Lector, d: std.json.Value, cuando: i64) -> Vec<Item> fails { Ilegible } {
+    let dia = dia_bog(cuando)
+    let hoy = texto_dia(dia)
+    let ahora = (cuando - instante(dia, 0)).to_f64() / 60000.0
+    let o: Vec<Item> = []
+    let ya: Set<str> = Set.new()
+    for e in elementos(campo(d, "results")) {
+        let empieza = campo(e, "start_date")
+        if !cierto(e) || !cierto(empieza) { continue }
+        let termina = campo(e, "end_date")
+        let fin = if cierto(termina) { termina.clone() } else { empieza.clone() }
+        if contra(empieza, hoy) == Ordering.Greater || contra(fin, hoy) == Ordering.Less { continue }
+        let nombre = limpio(texto_de(campo(e, "title")), 140)
+        if nombre.is_empty() || !ya.insert(bajo(nombre)) { continue }
+        let a = l.pg.minutos(campo(e, "start_time"))
+        let b = l.pg.minutos(campo(e, "end_time"))
+        if a is .Some(x) && b is .Some(y) && y > x && ahora > y.to_f64() { continue }
+        let s = l.donde(e, nombre)
+        let det: Vec<str> = []
+        if !s.nombre.is_empty() {
+            let v: str = "Lugar: "
+            v.push(s.nombre)
+            det.push(v)
+        } else if s.p.is_none() {
+            det.push("La agenda no indica el lugar")
+        }
+        if a is .Some(m) { det.push("Desde las ${hora_txt(m)}") }
+        let un_dia = !cierto(termina) || (cadena(termina).is_some() && cadena(termina) == cadena(empieza))
+        if un_dia {
+            det.push("Solo hoy")
+        } else {
+            // una lista también tiene `slice` y sale "0 de undefined"; lo demás revienta allá
+            let f: str = match termina {
+                .Str { value } => dia_escrito(value)
+                .List { .. } => "0 de undefined"
+                _ => fail Ilegible {}
+            }
+            det.push("Hasta el $f")
+        }
+        if campo(e, "free") is .Bool { value: true } { det.push("Entrada gratis") }
+        if s.p.is_some() && !s.exacta { det.push("Ubicación aproximada") }
+        let oficial = url_segura(texto_de(campo(e, "official_url"))) ?? "https://bogota.gov.co/que-hacer"
+        let it = item(Escrito { clase: "evento", titulo: palabras(nombre, 14), detalle: cierra(det), fuente: "Agenda de Bogotá", url: oficial })
+        if s.p is .Some(p) {
+            it.tipo = "evento"
+            it.exacta = .Some(s.exacta)
+            it.p = .Some(a_milesimas(p))
+        }
+        if a is .Some(m) {
+            it.hora = .Some(iso_bog(instante(dia, m)))
+            it.activo = ahora >= m.to_f64()
+        }
+        o.push(it)
+    }
+    o
+}

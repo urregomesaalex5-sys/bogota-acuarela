@@ -1,0 +1,167 @@
+namespace rutas
+
+// Las respuestas correctas las saca /home/claude/blood/oro/rutas/generar.js del motor en Rust y de nucleo.js.
+
+priv const ORO: str = "/home/claude/blood/oro/rutas"
+
+priv fn red_real() -> red.Red needs { std.sys.Fs } fails { std.sys.IoError, red.Malo } {
+    red.Red.lee(std.sys.Fs.read("../app/src/main/assets/web/red.json")?, std.sys.Fs.read("../app/src/main/assets/web/red.bin")?)?
+}
+
+/// Misma forma, mismos textos y números a 1e-6 relativo; el orden de las claves no importa.
+priv fn parecidos(x: std.json.Cursor, y: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let k = x.kind()?
+    if y.kind()? != k { return false }
+    match k {
+        .Number => {
+            let a = x.as_f64()?
+            std.f64.abs(a - y.as_f64()?) <= 0.000001 * std.f64.max(1.0, std.f64.abs(a))
+        }
+        .Str => x.as_str()? == y.as_str()?
+        .Array => {
+            let a = x
+            let b = y
+            loop {
+                match (a.next_elem()?, b.next_elem()?) {
+                    (.Some(p), .Some(q)) => { if !parecidos(p, q)? { break false } }
+                    (.None, .None) => break true
+                    _ => break false
+                }
+            }
+        }
+        .Object => {
+            let a = x
+            let b = y
+            let n: u64 = 0
+            while b.next_field()? is .Some(_) { n += 1 }
+            while a.next_field()? is .Some(f) {
+                if n == 0 { return false }
+                n -= 1
+                let .Some(q) = y.opt_field(f.key_str()?)? else { return false }
+                if !parecidos(f.value, q)? { return false }
+            }
+            n == 0
+        }
+        _ => true
+    }
+}
+
+priv fn responde(mut r: red.Red, que: str, linea: [u8]) -> str {
+    if que == "consulta" { consulta(mut r, linea) } else if que == "con" { con_json(mut r, linea) } else { encuentro_json(mut r, linea) }
+}
+
+/// Cuántas respuestas de `que` difieren del original, y cuántas se compararon.
+priv fn compara(mut r: red.Red, que: str) -> (u64, u64) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let entradas = std.sys.Fs.read_text("$ORO/$que.in")?
+    let esperadas = std.sys.Fs.read_text("$ORO/$que.oro")?
+    let e = entradas.split("\n")
+    let o = esperadas.split("\n")
+    let mal: u64 = 0
+    let n = e.len() - 1
+    for i in 0..n {
+        let sale = responde(mut r, que, std.bytes.of_str(e[i]))
+        // un JSON que no se puede leer: el motor en Rust escribe el mensaje de serde, aquí va {"error"}
+        let bien = if !o[i].starts_with("[") && !o[i].starts_with("{") && o[i] != "null" {
+            sale.starts_with("{\"error\":")
+        } else {
+            parecidos(std.json.Cursor.new(std.bytes.of_str(o[i])), std.json.Cursor.new(std.bytes.of_str(sale))) catch { std.json.Bad { .. } => false }
+        }
+        if !bien {
+            mal += 1
+            if mal < 4 { let _ = dbg("$que $i: ${e[i]}") }
+        }
+    }
+    (mal, n)
+}
+
+@timeout(ms: 600000)
+test "consulta, con y encuentro igual que los originales" {
+    provide { std.sys.Host } {
+        let r = red_real()?
+        for que in ["consulta", "con", "encuentro"] {
+            let (mal, n) = compara(mut r, que)?
+            assert n >= 300
+            assert mal == 0
+        }
+    }
+}
+
+/// Un número al azar en [0, 1).
+@overflow(wrap)
+priv fn sorteo(mut s: u64) -> f64 {
+    s = s * 6364136223846793005 + 1442695040888963407
+    (s >> 11).to_f64() / 9007199254740992.0
+}
+
+@timeout(ms: 600000)
+test "entradas cortadas y basura no tumban nada" {
+    provide { std.sys.Host } {
+        let r = red_real()?
+        let semilla: u64 = 7
+        let dos_puntos: u8 = ':'
+        let abre: u8 = '['
+        let cierra: u8 = ']'
+        let llave_fin: u8 = '}'
+        let buenas: [str; 3] = [
+            "{\"a\":[4.4,-3.1],\"b\":[8.0,-4.9],\"seg\":28800,\"dia\":1,\"n\":5,\"trancones\":[[5.0,-3.5,2.6,0,0]]}",
+            "{\"a\":[4.4,-3.1],\"b\":[8.0,-4.9],\"seg\":28800,\"dia\":2,\"codigo\":\"B74\",\"rutas\":[0,1,99999999]}",
+            "{\"gente\":[[4.4,-3.1],[8.0,-4.9]],\"lugares\":[[5.0,-3.5],[6.0,-4.0]],\"seg\":28800,\"dia\":0}",
+        ]
+        let raros: [str; 12] = ["1e308", "-1e308", "1e400", "-1", "0", "18446744073709551615", "null", "\"x\"", "[]", "{}", "[[[[[[", "4.4"]
+        let nombres: [str; 3] = ["consulta", "con", "encuentro"]
+        for que in 0..3u64 {
+            let buena = std.bytes.of_str(buenas[que])
+            // cortada en cualquier punto
+            for largo in 0..buena.len() {
+                let s = responde(mut r, nombres[que], buena.view_of()[0..largo])
+                assert s.starts_with("{\"error\":")
+            }
+            // con bytes cambiados al azar
+            for _ in 0..150u64 {
+                let b = buena.clone()
+                for _ in 0..1 + (sorteo(mut semilla) * 4.0).to_u64() {
+                    let k = (sorteo(mut semilla) * b.len().to_f64()).to_u64()
+                    b[k] = (sorteo(mut semilla) * 256.0).to_u64().to_u8()
+                }
+                let s = responde(mut r, nombres[que], b)
+                assert s.len() > 0
+            }
+            // cada número reemplazado por uno absurdo
+            let trozos = buenas[que].split(",")
+            for k in 0..trozos.len() {
+                for raro in raros {
+                    let t = std.bytes.Bytes.new()
+                    for i in 0..trozos.len() {
+                        if i > 0 { t.push_str(",") }
+                        if i != k {
+                            t.push_str(trozos[i])
+                            continue
+                        }
+                        let p = trozos[i]
+                        let desde: u64 = 0
+                        for j in 0..p.len() {
+                            if p.byte(j) == dos_puntos || p.byte(j) == abre { desde = j + 1 }
+                        }
+                        let hasta = desde
+                        while hasta < p.len() && p.byte(hasta) != cierra && p.byte(hasta) != llave_fin { hasta += 1 }
+                        t.push_str(p[0..desde])
+                        t.push_str(raro)
+                        t.push_str(p[hasta..p.len()])
+                    }
+                    let s = responde(mut r, nombres[que], t.view_of())
+                    assert s.len() > 0
+                }
+            }
+            for _ in 0..300u64 {
+                let b: Vec<u8> = []
+                for _ in 0..(sorteo(mut semilla) * 60.0).to_u64() { b.push((sorteo(mut semilla) * 256.0).to_u64().to_u8()) }
+                let s = responde(mut r, nombres[que], b)
+                assert s.starts_with("{\"error\":")
+            }
+        }
+        // los trancones absurdos no dejan la red dañada
+        let limpia = responde(mut r, "consulta", std.bytes.of_str(buenas[0]))
+        let otra = red_real()?
+        assert limpia == responde(mut otra, "consulta", std.bytes.of_str(buenas[0]))
+    }
+}

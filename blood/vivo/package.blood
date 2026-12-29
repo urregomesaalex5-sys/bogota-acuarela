@@ -1,0 +1,7 @@
+/// Buses de verdad: lee GTFS Realtime, monta cada bus en su recorrido y los mueve cuadro a cuadro.
+Package {
+    name: "vivo"
+    caps: []
+    test_caps: [.Fs]
+    deps: [Dep { name: "red" }]
+}

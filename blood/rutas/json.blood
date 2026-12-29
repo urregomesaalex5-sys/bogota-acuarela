@@ -1,0 +1,252 @@
+namespace rutas
+
+// Entrada y salida en JSON, para reemplazar las llamadas del JavaScript (y `api::busca` del motor en Rust).
+
+priv struct Malo {
+    que: str
+}
+
+priv struct Consulta {
+    a: red.Xz
+    b: red.Xz
+    seg: f64
+    dia: u64
+    trancones: Vec<red.Trancon>
+}
+
+/// Valor de `clave` (la primera, si está repetida). Nada si no es un objeto.
+priv fn campo(c: std.json.Cursor, clave: str) -> Option<std.json.Cursor> from { c } {
+    c.opt_field(clave) catch { std.json.Bad { .. } => .None }
+}
+
+priv fn numero(c: Option<std.json.Cursor>) -> Option<f64> {
+    let .Some(v) = c else { return .None }
+    let x = v.as_f64() catch { std.json.Bad { .. } => return .None }
+    if std.f64.is_finite(x) { .Some(x) } else { .None }
+}
+
+priv fn entero(c: Option<std.json.Cursor>) -> Option<u64> {
+    let .Some(v) = c else { return .None }
+    .Some(v.as_u64() catch { std.json.Bad { .. } => return .None })
+}
+
+priv fn elemento(c: std.json.Cursor, i: u64) -> Option<std.json.Cursor> {
+    .Some(c.index(i) catch { std.json.Bad { .. } => return .None })
+}
+
+priv fn obligado(c: Option<std.json.Cursor>) -> f64 fails { Malo } {
+    let .Some(x) = numero(c) else { fail Malo { que: "falta un número" } }
+    x
+}
+
+priv fn punto(c: Option<std.json.Cursor>) -> red.Xz fails { Malo } {
+    let .Some(v) = c else { fail Malo { que: "falta un número" } }
+    red.Xz { x: obligado(elemento(v, 0))?, z: obligado(elemento(v, 1))? }
+}
+
+/// Elementos de una lista; vacío si no es una lista.
+priv fn puntos(c: Option<std.json.Cursor>) -> Vec<red.Xz> fails { Malo } {
+    let o: Vec<red.Xz> = []
+    let .Some(it) = c else { return o }
+    loop {
+        let sig = it.next_elem() catch { std.json.Bad { .. } => break }
+        let .Some(v) = sig else { break }
+        o.push(punto(.Some(v))?)
+    }
+    o
+}
+
+/// El documento entero tiene que ser JSON válido antes de mirar nada.
+priv fn documento(json: [u8]) -> std.json.Cursor fails { Malo } {
+    let _ = std.bytes.validate_utf8(json) catch { _ => fail Malo { que: "JSON dañado" } }
+    let c = std.json.Cursor.new(json)
+    let v = c
+    v.skip_value() catch { std.json.Bad { .. } => fail Malo { que: "JSON dañado" } }
+    if !v.at_end() { fail Malo { que: "JSON dañado" } }
+    c
+}
+
+priv fn trancones(c: Option<std.json.Cursor>) -> Vec<red.Trancon> {
+    let o: Vec<red.Trancon> = []
+    let .Some(it) = c else { return o }
+    loop {
+        let sig = it.next_elem() catch { std.json.Bad { .. } => break }
+        let .Some(t) = sig else { break }
+        let .Some(x) = numero(elemento(t, 0)) else { continue }
+        let .Some(z) = numero(elemento(t, 1)) else { continue }
+        o.push(red.Trancon { x, z, f: numero(elemento(t, 2)) ?? 2.6, dx: numero(elemento(t, 3)) ?? 0.0, dz: numero(elemento(t, 4)) ?? 0.0 })
+    }
+    o
+}
+
+/// Lo común de las tres consultas; `a` y `b` solo si se piden.
+priv fn lee(c: std.json.Cursor, con_puntos: bool) -> Consulta fails { Malo } {
+    let cero = red.Xz { x: 0.0, z: 0.0 }
+    let a = if con_puntos { punto(campo(c, "a"))? } else { cero }
+    let b = if con_puntos { punto(campo(c, "b"))? } else { cero }
+    let seg = obligado(campo(c, "seg"))?
+    let dia = std.num.min(entero(campo(c, "dia")) ?? 0, 2)
+    Consulta { a, b, seg, dia, trancones: trancones(campo(c, "trancones")) }
+}
+
+priv fn num(mut o: std.bytes.Bytes, x: f64) {
+    if std.f64.is_finite(x) { o.push_str("$x") } else { o.push_str("null") }
+}
+
+priv fn pon_opcion(mut o: std.bytes.Bytes, v: Opcion) {
+    o.push_str("{\"tramos\":[")
+    for k in 0..v.tramos.len() {
+        if k > 0 { o.push_str(",") }
+        match v.tramos[k] {
+            .Pie { seg, de, a } => {
+                o.push_str("{\"t\":\"pie\",\"seg\":")
+                num(mut o, seg)
+                o.push_str(",\"de\":")
+                o.push_i64(de)
+                o.push_str(",\"a\":")
+                o.push_i64(a)
+            }
+            .Bus { p, i, de, a, sale, llega } => {
+                o.push_str("{\"t\":\"bus\",\"p\":")
+                o.push_u64(p)
+                o.push_str(",\"i\":")
+                o.push_u64(i)
+                o.push_str(",\"de\":")
+                o.push_u64(de)
+                o.push_str(",\"a\":")
+                o.push_u64(a)
+                o.push_str(",\"sale\":")
+                num(mut o, sale)
+                o.push_str(",\"llega\":")
+                num(mut o, llega)
+            }
+        }
+        o.push_str("}")
+    }
+    o.push_str("],\"buses\":")
+    o.push_u64(v.buses)
+    o.push_str(",\"p10\":")
+    num(mut o, v.p10)
+    o.push_str(",\"p50\":")
+    num(mut o, v.p50)
+    o.push_str(",\"p90\":")
+    num(mut o, v.p90)
+    o.push_str(",\"pena\":")
+    num(mut o, v.pena)
+    if v.rapida { o.push_str(",\"rapida\":1") }
+    if v.segura { o.push_str(",\"segura\":1") }
+    if v.directa { o.push_str(",\"directa\":1") }
+    if v.comoda { o.push_str(",\"comoda\":1") }
+    o.push_str("}")
+}
+
+priv fn texto(move o: std.bytes.Bytes) -> str {
+    o.to_str() catch { std.Malformed { .. } => "{\"error\":\"salida dañada\"}" }
+}
+
+priv fn error(que: str) -> str {
+    // los mensajes son nuestros y no llevan comillas ni barras
+    "{\"error\":\"$que\"}"
+}
+
+/// `{"a":[x,z],"b":[x,z],"seg":s,"dia":0..2,"n":5,"trancones":[[x,z,f,dx,dz]]}` → lista de opciones
+/// o `{"error":"..."}`. Lo mismo que `api::busca`.
+pub fn consulta(mut r: red.Red, json: [u8]) -> str { busca(mut r, json) catch { Malo { que } => error(que) } }
+
+priv fn busca(mut r: red.Red, json: [u8]) -> str fails { Malo } {
+    let c = documento(json)?
+    let q = lee(c, true)?
+    r.dia = q.dia
+    r.trancar(q.trancones)
+    let l = opciones(r, q.a, q.b, q.seg, entero(campo(c, "n")) ?? 5)
+    if !q.trancones.is_empty() {
+        let libre: Vec<red.Trancon> = []
+        r.trancar(libre)
+    }
+    let o = std.bytes.Bytes.new()
+    o.push_str("[")
+    for i in 0..l.len() {
+        if i > 0 { o.push_str(",") }
+        pon_opcion(mut o, l[i])
+    }
+    o.push_str("]")
+    texto(move o)
+}
+
+/// `{"a":[x,z],"b":[x,z],"seg":s,"dia":d,"rutas":[id,...],"codigo":"B74","trancones":[...]}` → una
+/// opción, o `null` si la ruta no sirve. Vale cualquiera de `rutas` (posiciones en `red.rutas`, para
+/// filtrar en JavaScript por el nombre que se ve) o las que tengan ese `codigo`.
+pub fn con_json(mut r: red.Red, json: [u8]) -> str { pedida(mut r, json) catch { Malo { que } => error(que) } }
+
+priv fn pedida(mut r: red.Red, json: [u8]) -> str fails { Malo } {
+    let c = documento(json)?
+    let q = lee(c, true)?
+    let ids: Set<str> = Set.new()
+    let codigo = ""
+    if campo(c, "codigo") is .Some(v) { codigo = v.as_str() catch { std.json.Bad { .. } => fail Malo { que: "codigo tiene que ser un texto" } } }
+    let marcadas = Vec.filled(r.rutas.len(), false)
+    if campo(c, "rutas") is .Some(v) {
+        let it = v
+        loop {
+            let sig = it.next_elem() catch { std.json.Bad { .. } => break }
+            let .Some(v) = sig else { break }
+            if entero(.Some(v)) is .Some(i) && i < marcadas.len() { marcadas[i] = true }
+        }
+    }
+    for i in 0..r.rutas.len() {
+        // el predicado recibe la ruta, no su posición: se reconoce por código y nombre
+        if marcadas[i] { let _ = ids.insert(llave(r.rutas[i])) }
+    }
+    r.dia = q.dia
+    trancar_navegador(mut r, q.trancones)
+    let hallada = con(r, q.a, q.b, q.seg) { x => (!codigo.is_empty() && x.codigo == codigo) || (ids.len() > 0 && ids.contains(llave(x))) }
+    let libre: Vec<red.Trancon> = []
+    trancar_navegador(mut r, libre)
+    let .Some(v) = hallada else { return "null" }
+    let o = std.bytes.Bytes.new()
+    pon_opcion(mut o, v)
+    texto(move o)
+}
+
+priv fn llave(r: red.Ruta) -> str {
+    // los patrones distinguen dos rutas con el mismo código y nombre
+    let primero = if r.pats.is_empty() { std.u64.MAX } else { r.pats[0] }
+    "$primero"
+}
+
+/// `{"gente":[[x,z],...],"lugares":[[x,z],...],"seg":s,"dia":d,"n":5,"trancones":[...]}` →
+/// `[{"l":posición en lugares,"t":[seg por persona],"max":s,"sum":s},...]` de mejor a peor.
+pub fn encuentro_json(mut r: red.Red, json: [u8]) -> str { reunion(mut r, json) catch { Malo { que } => error(que) } }
+
+priv fn reunion(mut r: red.Red, json: [u8]) -> str fails { Malo } {
+    let c = documento(json)?
+    let q = lee(c, false)?
+    let gente = puntos(campo(c, "gente"))?
+    if gente.len() > MAX_GENTE { fail Malo { que: "demasiada gente" } }
+    let lugares = puntos(campo(c, "lugares"))?
+    r.dia = q.dia
+    trancar_navegador(mut r, q.trancones)
+    let l = encuentro(r, gente, q.seg, lugares)
+    let libre: Vec<red.Trancon> = []
+    trancar_navegador(mut r, libre)
+    let n = std.num.min(entero(campo(c, "n")) ?? l.len(), l.len())
+    let o = std.bytes.Bytes.new()
+    o.push_str("[")
+    for i in 0..n {
+        if i > 0 { o.push_str(",") }
+        o.push_str("{\"l\":")
+        o.push_u64(l[i].l)
+        o.push_str(",\"t\":[")
+        for k in 0..l[i].t.len() {
+            if k > 0 { o.push_str(",") }
+            num(mut o, l[i].t[k])
+        }
+        o.push_str("],\"max\":")
+        num(mut o, l[i].max)
+        o.push_str(",\"sum\":")
+        num(mut o, l[i].sum)
+        o.push_str("}")
+    }
+    o.push_str("]")
+    texto(move o)
+}

@@ -1,0 +1,340 @@
+// La frontera con JavaScript (sangre.js). Los números entran y salen como `[f64]` y los textos como
+// bytes UTF-8 con sus largos aparte. El estado vive en cajas de `std.hot`; el asa es un u64 y 0 es «no hay».
+// Quien escribe en `o` devuelve cuántos valores puso, o `LLENO` para que JavaScript reintente con más sitio.
+namespace web
+
+const LLENO: u32 = 0xffffffff
+
+priv struct Estado {
+    r: red.Red
+    t: vivo.Trazado
+    n: vivo.Indice
+}
+
+priv fn entrega(v: [f64], mut o: [f64]) -> u32 {
+    if v.len() > o.len() { return LLENO }
+    for i in 0..v.len() { o[i] = v[i] }
+    v.len().to_u32()
+}
+
+priv fn bandera(x: bool) -> f64 { if x { 1.0 } else { 0.0 } }
+
+// Trozos consecutivos de `b`, uno por cada largo.
+@derive(Copy)
+struct Textos {
+    at: u64
+}
+
+fn Textos.sig(mut t: Textos, b: [u8], largo: f64) -> str {
+    let de = std.num.min(t.at, b.len())
+    let a = de + std.num.min(largo.to_u64(), b.len() - de)
+    t.at = a
+    std.text.from_utf8_lossy(b[de..a])
+}
+
+// ---------- la red ----------
+
+priv fn armar(meta: [u8], bin: [u8]) -> u64 fails { red.Malo, vivo.Falla } {
+    let r = red.Red.lee(meta, bin)?
+    let t = vivo.Trazado.lee(r, meta, bin)?
+    let n = vivo.Indice.new(r)
+    std.hot.box_new(Estado { r, t, n })
+}
+
+/// `red.json` y `red.bin` (comprimido o no). Se llama una sola vez.
+@export("w_red")
+pub fn lee_red(meta: [u8], bin: [u8]) -> u64 {
+    armar(meta, bin) catch {
+        red.Malo { .. } => 0
+        vivo.Falla { .. } => 0
+    }
+}
+
+/// Día (0 hábil, 1 sábado, 2 domingo) y trancones, cinco valores cada uno: x, z, f, dx, dz.
+@export("w_estado")
+pub fn estado(h: u64, dia: u32, t: [f64]) {
+    std.hot.with_box_mut<Estado, ()>(h, { mut s => {
+        s.r.dia = std.num.min(dia.to_u64(), 2)
+        let l = Vec.with_capacity<red.Trancon>(t.len() / 5)
+        for i in 0..t.len() / 5 { l.push(red.Trancon { x: t[5 * i], z: t[5 * i + 1], f: t[5 * i + 2], dx: t[5 * i + 3], dz: t[5 * i + 4] }) }
+        rutas.trancar_navegador(mut s.r, l)
+    } })
+}
+
+// ---------- rutas ----------
+
+priv fn pon_opcion(mut v: Vec<f64>, q: rutas.Opcion) {
+    for x in [q.buses.to_f64(), q.p10, q.p50, q.p90, q.pena, bandera(q.rapida), bandera(q.segura), bandera(q.directa), bandera(q.comoda), q.tramos.len().to_f64()] { v.push(x) }
+    for t in q.tramos {
+        match t {
+            .Pie { seg, de, a } => {
+                for x in [0.0f64, seg, de.to_f64(), a.to_f64()] { v.push(x) }
+            }
+            .Bus { p, i, de, a, sale, llega } => {
+                for x in [1.0f64, p.to_f64(), i.to_f64(), de.to_f64(), a.to_f64(), sale, llega] { v.push(x) }
+            }
+        }
+    }
+}
+
+@export("w_opciones")
+pub fn opciones(h: u64, ax: f64, az: f64, bx: f64, bz: f64, seg: f64, n: u32, mut o: [f64]) -> u32 {
+    let v = std.hot.with_box<Estado, Vec<f64>>(h, { s => {
+        let l = opciones_navegador(s.r, red.Xz { x: ax, z: az }, red.Xz { x: bx, z: bz }, seg, n.to_u64())
+        let v: Vec<f64> = [l.len().to_f64()]
+        for q in l { pon_opcion(mut v, q) }
+        v
+    } })
+    entrega(v, mut o)
+}
+
+/// `marcadas[r]` dice si la ruta `r` de `c.rutas` es la pedida.
+@export("w_con")
+pub fn con(h: u64, ax: f64, az: f64, bx: f64, bz: f64, seg: f64, marcadas: [u8], mut o: [f64]) -> u32 {
+    let v = std.hot.with_box<Estado, Vec<f64>>(h, { s => {
+        // `con` entrega la ruta, no su posición: se reconoce por su primer patrón
+        let hallada = rutas.con(s.r, red.Xz { x: ax, z: az }, red.Xz { x: bx, z: bz }, seg) { x =>
+            x.pats.len() > 0 && s.r.pats[x.pats[0]].ruta < marcadas.len() && marcadas[s.r.pats[x.pats[0]].ruta] != 0
+        }
+        let v: Vec<f64> = [0.0]
+        if hallada is .Some(q) {
+            v[0] = 1.0
+            pon_opcion(mut v, q)
+        }
+        v
+    } })
+    entrega(v, mut o)
+}
+
+priv fn puntos(p: [f64]) -> Vec<red.Xz> {
+    let o = Vec.with_capacity<red.Xz>(p.len() / 2)
+    for i in 0..p.len() / 2 { o.push(red.Xz { x: p[2 * i], z: p[2 * i + 1] }) }
+    o
+}
+
+@export("w_encuentro")
+pub fn encuentro(h: u64, gente: [f64], seg: f64, lugares: [f64], mut o: [f64]) -> u32 {
+    let v = std.hot.with_box<Estado, Vec<f64>>(h, { s => {
+        let l = rutas.encuentro(s.r, puntos(gente), seg, puntos(lugares))
+        let v: Vec<f64> = [l.len().to_f64()]
+        for j in l {
+            v.push(j.l.to_f64())
+            v.push(j.max)
+            v.push(j.sum)
+            for x in j.t { v.push(x) }
+        }
+        v
+    } })
+    entrega(v, mut o)
+}
+
+// ---------- buses ----------
+
+/// Los viajes en curso: patrón, segundos de recorrido, ritmo y número de viaje.
+@export("w_activos")
+pub fn activos(h: u64, seg: f64, mut o: [f64]) -> u32 {
+    let v = std.hot.with_box<Estado, Vec<f64>>(h, { s => {
+        let l: Vec<f64> = []
+        vivo.activos(s.r, seg) { p, u, k, i => for x in [p.to_f64(), u, k, i.to_f64()] { l.push(x) } }
+        l
+    } })
+    entrega(v, mut o)
+}
+
+/// `b` trae código, nombre y parada siguiente. `antes` es el patrón anterior, o negativo.
+@export("w_encarrila")
+pub fn encarrila(h: u64, x: f64, z: f64, b: [u8], cod: u32, nom: u32, antes: i32, mut o: [f64]) -> u32 {
+    let v = std.hot.with_box<Estado, Vec<f64>>(h, { s => {
+        let t = Textos { at: 0 }
+        let c = t.sig(b, cod.to_f64())
+        let m = t.sig(b, nom.to_f64())
+        let v = vivo.Visto { x, z, cod: c, nom: m, sig: t.sig(b, b.len().to_f64()) }
+        let previo: Option<u64> = if antes < 0 { .None } else { .Some(antes.to_u64()) }
+        if vivo.encarrila(s.r, s.t, s.n, v, previo) is .Some(e) {
+            [e.p.to_f64(), e.j.to_f64(), e.g, e.d]
+        } else {
+            []
+        }
+    } })
+    entrega(v, mut o)
+}
+
+/// Las opciones: por cada una `buses, p10, p50, p90, vivo (NaN si no tiene), partes` y por parte
+/// `bus, seg, p, i, de, a`. Las fotos: `largos` trae por ruta `código, primera, segunda` (0 si falta).
+@export("w_convivo")
+pub fn con_vivo(h: u64, v: [f64], largos: [f64], b: [u8], mut o: [f64]) -> u32 {
+    let sale = std.hot.with_box<Estado, Vec<f64>>(h, { s => {
+        let l: Vec<vivo.Opcion> = []
+        let at: u64 = 0
+        while at + 6 <= v.len() {
+            let n = v[at + 5].to_u64()
+            let partes = Vec.with_capacity<vivo.Parte>(n)
+            for k in 0..n {
+                let q = at + 6 + 6 * k
+                partes.push(vivo.Parte { bus: v[q] != 0.0, seg: v[q + 1], p: v[q + 2].to_u64(), i: v[q + 3].to_u64(), de: v[q + 4].to_u64(), a: v[q + 5].to_u64(), real: .None })
+            }
+            let antes: Option<f64> = if v[at + 4].is_nan() { .None } else { .Some(v[at + 4]) }
+            l.push(vivo.Opcion { id: l.len(), partes, buses: v[at].to_u64(), p10: v[at + 1], p50: v[at + 2], p90: v[at + 3], pena: 0.0, vivo: antes, medidas: 0, rapida: false, segura: false, directa: false, comoda: false })
+            at += 6 + 6 * n
+        }
+        let t = Textos { at: 0 }
+        let fotos: Vec<vivo.Fotos> = []
+        for i in 0..largos.len() / 3 {
+            let codigo = t.sig(b, largos[3 * i])
+            let antes = vivo.Foto.lee(std.bytes.of_str(t.sig(b, largos[3 * i + 1])))
+            let despues = vivo.Foto.lee(std.bytes.of_str(t.sig(b, largos[3 * i + 2])))
+            fotos.push(vivo.Fotos { codigo, antes, despues })
+        }
+        vivo.con_vivo(s.r, s.t, mut l, fotos)
+        let r: Vec<f64> = []
+        for q in l {
+            for x in [q.id.to_f64(), q.p10, q.p50, q.p90, q.pena, q.vivo ?? 0.0, q.medidas.to_f64(), bandera(q.rapida), bandera(q.segura), bandera(q.directa), bandera(q.comoda)] { r.push(x) }
+            for p in q.partes {
+                if !p.bus { continue }
+                if p.real is .Some(m) {
+                    let sale: Vec<f64> = [1.0, m.min, m.antes, m.buses.to_f64(), m.n.to_f64()]
+                    for x in sale { r.push(x) }
+                } else {
+                    for _ in 0..5u64 { r.push(0.0) }
+                }
+            }
+        }
+        r
+    } })
+    entrega(sale, mut o)
+}
+
+// ---------- el Ojo ----------
+
+@export("w_ojo")
+pub fn ojo_nuevo(h: u64) -> u64 {
+    std.hot.with_box<Estado, u64>(h, { s => ojo_de(s.r) catch { ojo.Danado { .. } => 0 } })
+}
+
+priv fn ojo_de(r: red.Red) -> u64 fails { ojo.Danado } { std.hot.box_new(ojo.Ojo.de_red(r)?) }
+
+/// Por lectura: `patrón, j, g, ts, esperando, factor, largo del id, largo del viaje`.
+@export("w_ojo_lee")
+pub fn ojo_lee(h: u64, v: [f64], b: [u8], ahora: f64) -> u32 {
+    std.hot.with_box_mut<ojo.Ojo, u32>(h, { mut m => {
+        let t = Textos { at: 0 }
+        let n = v.len() / 8
+        let l = Vec.with_capacity<ojo.Lectura>(n)
+        let factor: Vec<f64> = Vec.filled(m.rutas.len(), 1.0f64)
+        for i in 0..n {
+            let q = 8 * i
+            let p = v[q].to_u64()
+            if p < factor.len() { factor[p] = v[q + 5] }
+            let id = t.sig(b, v[q + 6])
+            l.push(ojo.Lectura { id, viaje: t.sig(b, v[q + 7]), p, j: v[q + 1].to_u64(), g: v[q + 2], ts: v[q + 3], esp: v[q + 4] != 0.0 })
+        }
+        m.lee(l, ahora, { p => factor[p] }).to_u32()
+    } })
+}
+
+/// Deja la velocidad y la proporción por tramo en `ev` y `er`, y el resumen en `o`.
+@export("w_ojo_evalua")
+pub fn ojo_evalua(h: u64, mut ev: [f32], mut er: [f32], mut o: [f64]) -> u32 {
+    let (a, b, v) = std.hot.with_box_mut<ojo.Ojo, (Vec<f32>, Vec<f32>, Vec<f64>)>(h, { mut m => {
+        let r = m.evalua()
+        let v: Vec<f64> = [r.t, r.km, r.ritmo, r.lento, r.buses.to_f64(), r.desde, r.trancones.len().to_f64()]
+        for q in r.trancones {
+            for x in [q.x, q.z, q.km, q.v, q.vr, q.min, q.buses.to_f64(), q.o.to_f64(), bandera(q.tr)] { v.push(x) }
+        }
+        (m.ev.clone(), m.er.clone(), v)
+    } })
+    for i in 0..std.num.min(ev.len(), a.len()) {
+        ev[i] = a[i]
+        er[i] = b[i]
+    }
+    entrega(v, mut o)
+}
+
+@export("w_ojo_en")
+pub fn ojo_en(h: u64, x: f64, z: f64, radio: f64, mut o: [f64]) -> u32 {
+    let v = std.hot.with_box<ojo.Ojo, Vec<f64>>(h, { m => {
+        if m.en(x, z, radio) is .Some(q) {
+            [q.x, q.z, q.v, q.vr, q.buses.to_f64(), q.hace, q.o.to_f64(), bandera(q.tr)]
+        } else {
+            []
+        }
+    } })
+    entrega(v, mut o)
+}
+
+@export("w_ojo_olvida")
+pub fn ojo_olvida(h: u64) { std.hot.with_box_mut<ojo.Ojo, ()>(h, { mut m => m.olvida() }) }
+
+// ---------- semáforos ----------
+
+@export("w_sem")
+pub fn sem_nuevo(m: [f64], r: [f64]) -> u64 { sem_de(m, r) catch { semaforos.Danado { .. } => 0 } }
+
+priv fn sem_de(m: [f64], r: [f64]) -> u64 fails { semaforos.Danado } { std.hot.box_new(semaforos.Semaforos.new(m, r)?) }
+
+priv fn senales(l: Vec<semaforos.Senal>) -> Vec<f64> {
+    let v = Vec.with_capacity<f64>(2 * l.len())
+    for q in l {
+        v.push(q.p)
+        v.push(q.r.to_f64())
+    }
+    v
+}
+
+@export("w_sem_bus")
+pub fn sem_bus(h: u64, pat: u32, j: u32, x: [f64], z: [f64], c: [f64], mut o: [f64]) -> u32 {
+    let v = std.hot.with_box_mut<semaforos.Semaforos, Vec<f64>>(h, { mut s => senales(s.de_bus(pat.to_u64(), j.to_u64(), x, z, c)) })
+    entrega(v, mut o)
+}
+
+@export("w_sem_carro")
+pub fn sem_carro(h: u64, e: u32, muestra: [f32], mut o: [f64]) -> u32 {
+    let v = std.hot.with_box_mut<semaforos.Semaforos, Vec<f64>>(h, { mut s => senales(s.de_carro(e.to_u64(), muestra)) })
+    entrega(v, mut o)
+}
+
+/// Sale `libre` y luego `a, b, s0, s1, v, aproximación (-1)` por tramo.
+@export("w_sem_plan")
+pub fn sem_plan(h: u64, pat: u32, viaje: u32, j: u32, troncal: bool, t0: f64, dura: f64, x: [f64], z: [f64], c: [f64], mut o: [f64]) -> u32 {
+    let v = std.hot.with_box_mut<semaforos.Semaforos, Vec<f64>>(h, { mut s => {
+        let p = s.plan(semaforos.Viaje { pat: pat.to_u64(), viaje: viaje.to_u64(), j: j.to_u64(), troncal }, t0, dura, x, z, c)
+        let v: Vec<f64> = [bandera(p.libre)]
+        for q in p.tramos {
+            let r = if q.senal is .Some(i) { i.to_f64() } else { -1.0 }
+            for y in [q.a, q.b, q.s0, q.s1, q.v, r] { v.push(y) }
+        }
+        v
+    } })
+    entrega(v, mut o)
+}
+
+// ---------- direcciones ----------
+
+/// Los cruces: calle, carrera, x, z seguidos.
+@export("w_dir")
+pub fn dir_nuevo(d: [f64]) -> u64 { std.hot.box_new(direcciones.Direcciones.crea(d.to_vec())) }
+
+/// Sale `1, carrera?, calle, carrera, m (-1), sur, este` para un cruce, o `2, carrera?, v` para una vía sola.
+@export("w_dir_lee")
+pub fn dir_lee(t: [u8], mut o: [f64]) -> u32 {
+    match direcciones.lee(std.text.from_utf8_lossy(t)) {
+        .None => 0
+        .Some(.Cruce(q)) => entrega([1.0, bandera(q.via == .Carrera), q.c, q.k, if q.m is .Some(m) { m.to_f64() } else { -1.0 }, bandera(q.sur), bandera(q.este)], mut o)
+        .Some(.Via { eje, v }) => entrega([2.0, bandera(eje == .Carrera), v], mut o)
+    }
+}
+
+/// `que`: 1 es carrera, 2 sur, 4 este, sumados.
+@export("w_dir_ubica")
+pub fn dir_ubica(h: u64, que: u32, c: f64, k: f64, m: f64, mut o: [f64]) -> u32 {
+    let v = std.hot.with_box<direcciones.Direcciones, Vec<f64>>(h, { d => {
+        let via: direcciones.Eje = if que & 1 != 0 { .Carrera } else { .Calle }
+        let metros: Option<u64> = if m >= 0.0 { .Some(m.to_u64()) } else { .None }
+        if d.ubica(direcciones.Sitio { via, c, k, m: metros, sur: que & 2 != 0, este: que & 4 != 0 }) is .Some(u) {
+            [u.p.x, u.p.z, bandera(u.exacta), u.d]
+        } else {
+            []
+        }
+    } })
+    entrega(v, mut o)
+}

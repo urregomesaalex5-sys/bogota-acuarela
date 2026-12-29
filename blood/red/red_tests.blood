@@ -1,0 +1,50 @@
+namespace red
+
+priv fn datos() -> Red needs { std.sys.Fs } fails { std.sys.IoError, Malo } {
+    Red.lee(std.sys.Fs.read("../app/src/main/assets/web/red.json")?, std.sys.Fs.read("../app/src/main/assets/web/red.bin")?)?
+}
+
+test "lee la red completa" {
+    provide { std.sys.Host } {
+        let r = datos()?
+        assert r.par.len() == 8321
+        assert r.rutas.len() == 1075
+        assert r.pats.len() == 1578
+        assert r.par[0] == "Portal 20 de Julio"
+        let km = 0.0
+        for v in r.el { km += v }
+        assert std.f64.max(km - 10597.764306547904, 10597.764306547904 - km) < 0.000001
+        let pie: u64 = 0
+        for q in r.pie { pie += q.len() }
+        assert pie == 106354
+        r.trancar([Trancon { x: 2.0, z: 1.0, f: 2.6, dx: 0.0, dz: 0.0 }])
+        let x = 0.0
+        for v in r.extra { x += v }
+        assert std.f64.max(x - 106.28719146445086, 106.28719146445086 - x) < 0.000001
+        r.trancar([])
+        for v in r.extra { assert v == 0.0 }
+    }
+}
+
+test "un archivo dañado da error y no tumba nada" {
+    provide { std.sys.Host } {
+        let m = std.sys.Fs.read("../app/src/main/assets/web/red.json")?
+        let z = std.sys.Fs.read("../app/src/main/assets/web/red.bin")?
+        let b = std.compress.gzip.decompress(z, 1 << 28) catch { _ => [] }
+        assert b.len() > 1000000
+        let azar: u64 = 88172645463325252
+        for vuelta in 0..60u64 {
+            let mal = b.clone()
+            for _ in 0..40u64 {
+                azar = azar ^ (azar << 13)
+                azar = azar ^ (azar >> 7)
+                azar = azar ^ (azar << 17)
+                let k = azar % mal.len()
+                mal[k] = (azar >> 40).to_u8()
+            }
+            if vuelta % 3 == 0 { mal.truncate(azar % mal.len()) }
+            let _ = (try Red.lee(m, mal)).is_ok()
+        }
+        for corte in [0u64, 1, 50, 4000, 200000] { assert (try Red.lee(m.view_of()[0..corte], z)).is_err() }
+    }
+}

@@ -1,0 +1,7 @@
+/// Compañero de viaje: con el plan elegido y el GPS decide si vas a pie, esperando, a bordo o si ya toca bajarse.
+Package {
+    name: "viaje"
+    caps: []
+    test_caps: [.Fs, .Env, .Stdio]
+    deps: [Dep { name: "red" }]
+}
