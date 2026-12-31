@@ -746,6 +746,8 @@
 
 			function onPointerDown( event ) {
 
+				// cambio de Bogotá en acuarela: el primer dedo empieza de cero, aunque se haya perdido el final del toque anterior
+				if ( event.isPrimary ) pointers.length = 0;
 				if ( scope.enabled === false ) return;
 				if ( pointers.length === 0 ) {
 
