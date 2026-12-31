@@ -14,10 +14,10 @@ final class Buses {
     private static String ultimo = "", etiqueta;
     private static long cuando;
 
-    /** Devuelve los buses montados en sus rutas, o {"error"}. No vuelve a bajar si la lectura tiene menos de 40 segundos. */
+    /** Devuelve los buses montados en sus rutas, o {"error"}. Si la fuente avisa cuándo cambia se pregunta seguido, porque sin cambios no baja nada; si no, cada 40 segundos. */
     static synchronized String trae(Context c, int dia) {
         long hoy = android.os.SystemClock.elapsedRealtime();
-        if (!ultimo.isEmpty() && hoy - cuando < 40_000) return ultimo;
+        if (!ultimo.isEmpty() && hoy - cuando < (etiqueta != null ? 12_000 : 40_000)) return ultimo;
         if (!Motor.carga(c)) return "{\"error\":\"motor\"}";
         try {
             byte[] b = baja();

@@ -150,17 +150,19 @@ public class ViajeService extends Service implements LocationListener {
 
     private void llega(String r, double seg) {
         if (!activo) return;
-        JSONObject e;
+        JSONObject e, t0 = null;
         try {
             e = new JSONObject(r);
             if (e.has("error")) return;
             int n = Math.min(e.optInt("pierna"), Math.max(0, tramos.length() - 1));
             JSONObject t = tramos.optJSONObject(n), s = tramos.optJSONObject(n + 1);
+            t0 = t;
             if (t != null) e.put("ver", t.optString("ver")).put("col", t.optString("col")).put("tin", t.optString("tin"));
             if (s != null) e.put("sigue", s.optString("ver"));
             e.put("seg", seg).put("alarma", Util.si(this, "alarma")).put("voz", Util.si(this, "voz")).put("avisar", Util.avisar(this)).put("luz", luz);
         } catch (JSONException x) { return; }
         estado = e;
+        if (t0 != null) MainActivity.manda(String.format(Locale.ROOT, "window.__viaje&&__viaje('%s',%d,%d,%d)", e.optString("fase").replaceAll("[^a-z]", ""), t0.optInt("p", -1), t0.optInt("de"), t0.optInt("a")));
         String ev = e.isNull("evento") ? "" : e.optString("evento");
         if (!ev.isEmpty()) evento(ev, e);
         confirma(e);
@@ -320,6 +322,7 @@ public class ViajeService extends Service implements LocationListener {
         stopForeground(STOP_FOREGROUND_REMOVE);
         stopSelf();
         MainActivity.manda("window.__viajando&&__viajando()");
+        MainActivity.manda("window.__viaje&&__viaje('')");
     }
 
     @Override public void onDestroy() {

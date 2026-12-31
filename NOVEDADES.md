@@ -1,6 +1,6 @@
-Arreglo de la cámara: ya no se queda pegada a un punto.
+Los buses del mapa van más cerca de donde están de verdad.
 
-- Puedes salir de cualquier punto arrastrando con un dedo o alejando con dos.
-- Al acercar o alejar, el mapa sigue tus dedos.
-- Si arrastras mientras sobrevuelas la ruta, la cámara se suelta sola.
-- Con el GPS siguiéndote, mover el mapa con dos dedos también lo suelta.
+- Cuando ya vas en el bus, el del mapa se pega a tu GPS.
+- Para los demás, la app aprende a qué velocidad se mueve la calle y corrige el atraso de los reportes.
+- Mientras miras de cerca o vas de viaje, busca lecturas nuevas más seguido.
+- Las sugerencias de rutas y los avisos del viaje siguen igual.
