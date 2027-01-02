@@ -7,5 +7,5 @@ python3 -c "
 import json
 for k,b in json.load(open('zonas.json')).items():print(k,','.join(map(str,[round(b[2]-.006,4),round(b[3]-.006,4),round(b[4]+.006,4),round(b[5]+.006,4)])))" > l.txt
 while read k b; do osmium extract -s smart --bbox=$b f.osm.pbf -o sal/$k.osm.pbf; done < l.txt
-osmium tags-filter co.osm.pbf r/admin_level=2,4 w/highway=motorway,trunk,primary n/place=city,town w/natural=coastline w/waterway=river -o sal/colombia.osm.pbf
+#osmium tags-filter co.osm.pbf r/admin_level=2,4 w/highway=motorway,trunk,primary n/place=city,town w/natural=coastline w/waterway=river -o sal/colombia.osm.pbf
 ls -lh sal
