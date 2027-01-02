@@ -10,7 +10,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update -q && sudo apt-get install -y -q osmium-tool python3-numpy python3-pil
-      - run: bash mapas.sh
-      - run: python3 relieve.py
+      - run: bash transporte.sh
       - env: { GH_TOKEN: "${{ github.token }}" }
         run: gh release upload mapas-osm sal/* --clobber
