@@ -1,5 +1,6 @@
 package com.hieloeterno.bogota;
 
+import android.content.Context;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import java.io.ByteArrayOutputStream;
@@ -109,7 +110,7 @@ final class Nativo {
                 String llave = Util.lee(a, "tomtom");
                 if (!llave.matches("[\\w-]{16,80}")) cod = "llave";
                 else {
-                    HttpURLConnection c = (HttpURLConnection) new URL("https://api.tomtom.com/" + rutaTomTom(cual, new JSONObject(args)) + "&key=" + llave).openConnection();
+                    HttpURLConnection c = (HttpURLConnection) new URL("https://api.tomtom.com/" + rutaTomTom(a, cual, new JSONObject(args)) + "&key=" + llave).openConnection();
                     try {
                         c.setConnectTimeout(9000);
                         c.setReadTimeout(15000);
@@ -126,7 +127,7 @@ final class Nativo {
         });
     }
 
-    static String rutaTomTom(String cual, JSONObject o) throws Exception {
+    static String rutaTomTom(Context x, String cual, JSONObject o) throws Exception {
         switch (cual) {
             case "novedades":
                 return "traffic/services/5/incidentDetails?bbox=-74.25,4.46,-73.99,4.84&language=es-ES&timeValidityFilter=present&fields="
@@ -143,7 +144,7 @@ final class Nativo {
                 String q = o.getString("q").trim();
                 if (q.isEmpty() || q.length() > 120) throw new java.io.IOException("texto");
                 boolean dir = cual.equals("direccion");
-                return "search/2/" + (dir ? "geocode/" : "search/") + URLEncoder.encode(dir ? q + (Ciudad.bogota(a) ? ", Bogotá" : "") : q, "UTF-8").replace("+", "%20")
+                return "search/2/" + (dir ? "geocode/" : "search/") + URLEncoder.encode(dir ? q + (Ciudad.bogota(x) ? ", Bogotá" : "") : q, "UTF-8").replace("+", "%20")
                     + ".json?countrySet=CO&lat=" + Ciudad.lat() + "&lon=" + Ciudad.lon() + "&radius=28000&language=es-ES&limit=" + (dir ? 4 : 8);
             }
             default: throw new java.io.IOException(cual);
