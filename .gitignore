@@ -7,3 +7,8 @@
 *.jks
 local.properties
 .idea
+
+# las ciudades se publican como paquetes aparte
+app/src/main/assets/web/c/*/
+!app/src/main/assets/web/c/pais/
+/*.jpg

@@ -6,7 +6,7 @@ window.TomTom = X => {
   const una = (cual, a) => new Promise((ok, mal) => { const id = ++n; pend.set(id, (t, cod) => { if (cod) return mal(Error(cod)); try { ok(JSON.parse(t)); } catch { mal(Error('red')); } }); setTimeout(() => window.__tomtom(id, '', 'red'), 25000); A.tomtom(id, cual, JSON.stringify(a || {})); });
   // el plan gratis deja pocas consultas por segundo: si se queja, espera y repite una vez
   const pide = (cual, a) => una(cual, a).catch(e => e.message === 'cupo' ? new Promise(r => setTimeout(r, 1500)).then(() => una(cual, a)) : Promise.reject(e));
-  const aKm = (lon, lat) => [(lon + 74.1) * KX, -(lat - 4.65) * KZ], aG = p => [+(4.65 - p.z / KZ).toFixed(6), +(-74.1 + p.x / KX).toFixed(6)], dentro = (x, z) => x > -18 && x < 9.8 && z > -21 && z < 26;
+  const aKm = (lon, lat) => [(lon - GEO.lon) * KX, -(lat - GEO.lat) * KZ], aG = p => [+(GEO.lat - p.z / KZ).toFixed(6), +(GEO.lon + p.x / KX).toFixed(6)], dentro = (x, z) => { const q = X.meta.caja; return x > q[0] && x < q[1] && z > q[2] && z < q[3] + 6; };
   const malo = c => c === 'llave' ? 'TomTom no aceptó la llave para esto, o se acabó su cupo' : c === 'cupo' ? 'Se acabó el cupo gratis de TomTom' : 'TomTom no respondió';
 
   /* ---------- choques, cierres, obras y trancones de carros ---------- */

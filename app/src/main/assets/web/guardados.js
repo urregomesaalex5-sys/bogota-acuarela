@@ -1,7 +1,7 @@
 /* Casa, trabajo y los últimos lugares que buscaste. Se guardan solo en este celular. */
 window.Guardados = () => {
-  const lee = () => { try { return JSON.parse(localStorage.getItem('sitios')) || {}; } catch { return {}; } };
-  let G = { casa: null, trabajo: null, rec: [], ...lee() }; const pon = () => { try { localStorage.setItem('sitios', JSON.stringify(G)); } catch { } }, corto = l => ({ n: l.n, x: +l.x.toFixed(5), z: +l.z.toFixed(5) }), igual = (a, b) => a && b && Math.hypot(a.x - b.x, a.z - b.z) < .03;
+  const K = 'sitios' + (GEO.bog ? '' : '-' + GEO.id), lee = () => { try { return JSON.parse(localStorage.getItem(K)) || {}; } catch { return {}; } };
+  let G = { casa: null, trabajo: null, rec: [], ...lee() }; const pon = () => { try { localStorage.setItem(K, JSON.stringify(G)); } catch { } }, corto = l => ({ n: l.n, x: +l.x.toFixed(5), z: +l.z.toFixed(5) }), igual = (a, b) => a && b && Math.hypot(a.x - b.x, a.z - b.z) < .03;
   return {
     get casa() { return G.casa; }, get trabajo() { return G.trabajo; }, get rec() { return G.rec; },
     fija(k, l) { G[k] = corto(l); pon(); },

@@ -16,6 +16,7 @@ final class Buses {
 
     /** Devuelve los buses montados en sus rutas, o {"error"}. Si la fuente avisa cuándo cambia se pregunta seguido, porque sin cambios no baja nada; si no, cada 40 segundos. */
     static synchronized String trae(Context c, int dia) {
+        if (!Ciudad.bogota(c)) return "{\"error\":\"ciudad\"}";
         long hoy = android.os.SystemClock.elapsedRealtime();
         if (!ultimo.isEmpty() && hoy - cuando < (etiqueta != null ? 12_000 : 40_000)) return ultimo;
         if (!Motor.carga(c)) return "{\"error\":\"motor\"}";

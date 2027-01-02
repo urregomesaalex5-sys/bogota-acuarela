@@ -38,6 +38,27 @@ final class Nativo {
     @JavascriptInterface public void empiezaViaje(String p) { a.runOnUiThread(() -> a.empieza(p)); }
     @JavascriptInterface public void terminaViaje() { ViajeService.termina(a); }
     @JavascriptInterface public boolean viajando() { return ViajeService.activo; }
+    @JavascriptInterface public String ciudadAbierta() { return Ciudad.id(a); }
+    @JavascriptInterface public boolean tieneCiudad(String id) { return Ciudad.tiene(a, id); }
+    /** Cambia de ciudad: suelta la red del motor y vuelve a abrir el mapa. */
+    @JavascriptInterface public boolean ciudad(String id) {
+        if (ViajeService.activo || !Ciudad.escoge(a, id)) return false;
+        Motor.otraCiudad();
+        new Thread(() -> Motor.carga(a.getApplicationContext()), "motor").start();
+        web.post(web::reload);
+        return true;
+    }
+    /** Baja los mapas y rutas de una ciudad. Avisa a la página con el porcentaje; 100 es lista y -1 es que no se pudo. */
+    @JavascriptInterface public void bajaCiudad(String id) {
+        if (!id.matches("[a-z-]{3,20}")) return;
+        red.execute(() -> {
+            int fin = 100;
+            try { Ciudad.baja(a.getApplicationContext(), id, p -> dice(id, p)); } catch (Exception e) { fin = -1; }
+            dice(id, fin);
+        });
+    }
+    private void dice(String id, int p) { web.post(() -> web.evaluateJavascript("window.__ciudad&&__ciudad('" + id + "'," + p + ")", null)); }
+
     @JavascriptInterface public void mapaListo() { a.runOnUiThread(a::listo); }
 
     @JavascriptInterface public void vibra(String p) {
@@ -122,8 +143,8 @@ final class Nativo {
                 String q = o.getString("q").trim();
                 if (q.isEmpty() || q.length() > 120) throw new java.io.IOException("texto");
                 boolean dir = cual.equals("direccion");
-                return "search/2/" + (dir ? "geocode/" : "search/") + URLEncoder.encode(dir ? q + ", Bogotá" : q, "UTF-8").replace("+", "%20")
-                    + ".json?countrySet=CO&lat=4.65&lon=-74.1&radius=28000&language=es-ES&limit=" + (dir ? 4 : 8);
+                return "search/2/" + (dir ? "geocode/" : "search/") + URLEncoder.encode(dir ? q + (Ciudad.bogota(a) ? ", Bogotá" : "") : q, "UTF-8").replace("+", "%20")
+                    + ".json?countrySet=CO&lat=" + Ciudad.lat() + "&lon=" + Ciudad.lon() + "&radius=28000&language=es-ES&limit=" + (dir ? 4 : 8);
             }
             default: throw new java.io.IOException(cual);
         }

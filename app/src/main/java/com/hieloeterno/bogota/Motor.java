@@ -21,7 +21,9 @@ final class Motor {
     private static volatile boolean cargado;
     private static boolean rust;
     private static long llave;
-    private static String plan;
+    /** El motor no suelta una red ya abierta, así que se guardan para no abrir dos veces la misma ciudad. */
+    private static final java.util.Map<String, Long> abiertas = new java.util.HashMap<>();
+    private static String plan, enRust;
     private static double planSeg;
     private static int planDia, avisar;
 
@@ -30,10 +32,13 @@ final class Motor {
         if (cargado) return true;
         app = c.getApplicationContext();
         if (Sangre.HAY && !cayo()) {
-            try { llave = Sangre.abre(lee(app, "web/red.json"), lee(app, "web/red.bin")); } catch (Exception | LinkageError e) { llave = 0; }
+            try { Long k = abiertas.get(Ciudad.id(app)); llave = k != null ? k : Sangre.abre(red("red.json"), red("red.bin")); if (llave != 0) abiertas.put(Ciudad.id(app), llave); } catch (Exception | LinkageError e) { llave = 0; }
         }
         return cargado = llave != 0 || abreRust();
     }
+
+    /** Suelta la red para abrir la de otra ciudad. Solo sin viaje en curso. */
+    static synchronized void otraCiudad() { cargado = false; llave = 0; rust = false; }
 
     static boolean listo() { return cargado; }
     static synchronized String cual() { return !cargado ? "" : rust ? "Rust" : "Blood"; }
@@ -52,6 +57,7 @@ final class Motor {
     }
 
     static synchronized String viajePaso(double seg, boolean hay, double lat, double lon, double prec, double vel) {
+        if (hay) { lat = Ciudad.latMotor(lat); lon = Ciudad.lonMotor(lon); }
         if (!rust) { String r = texto(Sangre.viajePaso(llave, seg, hay, lat, lon, prec, vel)); if (r != null || !cambia()) return r == null ? FALLO : r; }
         return Respaldo.viajePaso(seg, hay, lat, lon, prec, vel);
     }
@@ -87,7 +93,7 @@ final class Motor {
 
     private static boolean abreRust() {
         if (!Respaldo.HAY) return false;
-        try { rust = Respaldo.lista() || Respaldo.abre(lee(app, "web/red.json"), lee(app, "web/red.bin")).isEmpty(); } catch (Exception e) { return false; }
+        try { rust = Ciudad.id(app).equals(enRust) && Respaldo.lista() || Respaldo.abre(red("red.json"), red("red.bin")).isEmpty(); if (rust) enRust = Ciudad.id(app); } catch (Exception e) { return false; }
         return rust;
     }
 
@@ -107,8 +113,10 @@ final class Motor {
     private static byte[] bytes(String s) { return s.getBytes(StandardCharsets.UTF_8); }
     private static String texto(byte[] b) { return b == null ? null : new String(b, StandardCharsets.UTF_8); }
 
-    static byte[] lee(Context c, String ruta) throws java.io.IOException {
-        try (InputStream e = c.getAssets().open(ruta); ByteArrayOutputStream s = new ByteArrayOutputStream(1 << 20)) {
+    private static byte[] red(String archivo) throws java.io.IOException { try (InputStream e = Ciudad.red(app, archivo)) { return todo(e); } }
+    static byte[] lee(Context c, String ruta) throws java.io.IOException { try (InputStream e = c.getAssets().open(ruta)) { return todo(e); } }
+    private static byte[] todo(InputStream e) throws java.io.IOException {
+        try (ByteArrayOutputStream s = new ByteArrayOutputStream(1 << 20)) {
             byte[] b = new byte[1 << 16];
             for (int n; (n = e.read(b)) > 0; ) s.write(b, 0, n);
             return s.toByteArray();

@@ -104,11 +104,12 @@ public class MainActivity extends Activity {
                 case "js": t = "text/javascript"; break;
                 case "json": t = "application/json"; break;
                 case "png": t = "image/png"; break;
+                case "webp": t = "image/webp"; break;
                 case "woff2": t = "font/woff2"; break;
                 default: t = "application/octet-stream";
             }
             boolean texto = t.startsWith("text") || t.endsWith("json");
-            return new WebResourceResponse(t, texto ? "utf-8" : null, 200, "OK", h, getAssets().open("web/" + n));
+            return new WebResourceResponse(t, texto ? "utf-8" : null, 200, "OK", h, Ciudad.archivo(this, n));
         } catch (IOException x) {
             return new WebResourceResponse("text/plain", "utf-8", 404, "No esta", h, new java.io.ByteArrayInputStream(new byte[0]));
         }

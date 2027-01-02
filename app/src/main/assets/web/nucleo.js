@@ -123,9 +123,9 @@ const rap = sal.reduce((x, y) => y.p50 < x.p50 ? y : x); if (!L.includes(rap)) {
   }
   /* Con dos fotos de los buses reales mide cuántos minutos de horario avanzan por minuto de reloj, por partes del recorrido */
   function ritmoReal(c, q, F0, F1) {
-    const P = c.pats[q.p], k = P.v[c.dia].k[q.i] / 100, pts = [], KX = 111.32 * Math.cos(4.65 * Math.PI / 180), R = [], T = x => Date.parse(x) / 60000, nom = [...P.s].map(s => c.meta.par[s]);
+    const P = c.pats[q.p], k = P.v[c.dia].k[q.i] / 100, pts = [], KX = 111.32 * Math.cos(GEO.lat * Math.PI / 180), R = [], T = x => Date.parse(x) / 60000, nom = [...P.s].map(s => c.meta.par[s]);
     P.e.forEach((e, j) => { const L = c.eL[e]; for (let i = c.e0[e]; i < c.e0[e + 1]; i++) pts.push([c.ex[i], c.ez[i], (P.a[j] + (P.a[j + 1] - P.a[j]) * c.ec[i] / L) * k / 60, j]); });
-    const donde_ = v => { const x = (v.longitude + 74.10) * KX, z = -(v.latitude - 4.65) * 110.57, js = nom.indexOf(v.stop_name); if (js < 0) return null; let d = .15, t = null; for (const p of pts) { if (Math.abs(p[3] + 1 - js) > 1) continue; const g = Math.hypot(p[0] - x, p[1] - z); if (g < d) { d = g; t = p[2]; } } return t; };
+    const donde_ = v => { const x = (v.longitude - GEO.lon) * KX, z = -(v.latitude - GEO.lat) * 110.57, js = nom.indexOf(v.stop_name); if (js < 0) return null; let d = .15, t = null; for (const p of pts) { if (Math.abs(p[3] + 1 - js) > 1) continue; const g = Math.hypot(p[0] - x, p[1] - z); if (g < d) { d = g; t = p[2]; } } return t; };
     for (const v of F0) { const w = F1.find(w => w.vehicle_id === v.vehicle_id && w.trip_id === v.trip_id); if (!w) continue; const dt = T(w.reported_at) - T(v.reported_at), a = donde_(v), b = donde_(w); if (dt < .7 || a === null || b === null || b < a - 1) continue; R.push([a, b, dt]); }
     const t0 = P.a[q.de] * k / 60, t1 = P.a[q.a] * k / 60; let nuevo = 0, n = 0; const m = Math.max(1, Math.round((t1 - t0) / 12)); for (let i = 0; i < m; i++) { const x0 = t0 + (t1 - t0) * i / m, x1 = t0 + (t1 - t0) * (i + 1) / m; let av = 4, mi = 4; for (const [a, b, dt] of R) { const u = (a + b) / 2; if (u > x0 - 4 && u < x1 + 4) { av += b - a; mi += dt; n++; } } nuevo += (x1 - x0) / Math.min(2, Math.max(.5, av / mi)); }
     return R.length ? { min: nuevo, antes: t1 - t0, buses: R.length, n } : null;

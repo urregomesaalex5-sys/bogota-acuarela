@@ -236,7 +236,7 @@
   /* ---------- qué pasa ahora ---------- */
   const NMES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
   let lugaresJson = null;   // lugares.json se pide una sola vez
-  const pideLugares = () => lugaresJson || (lugaresJson = (S.lugares || (() => raiz.fetch('lugares.json').then(r => { if (!r.ok) throw Error('sin lugares.json'); return r.text(); })))().catch(e => { lugaresJson = null; throw e; }));
+  const pideLugares = () => lugaresJson || (lugaresJson = (S.lugares || (() => raiz.fetch((raiz.GEO ? raiz.GEO.base : '') + 'lugares.json').then(r => { if (!r.ok) { if (raiz.GEO && !raiz.GEO.bog) return '{"l":{},"metro":[],"cic":[],"obra":[],"sem":{"m":[],"r":[]}}'; throw Error('sin lugares.json'); } return r.text(); })))().catch(e => { lugaresJson = null; throw e; }));
   async function lector(cfg) {
     const lugares = await pideLugares(); limpia();
     const l = [], b = textos([JSON.stringify(cfg.cruces), JSON.stringify(red.meta), lugares], l);
