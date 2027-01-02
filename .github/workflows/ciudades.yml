@@ -1,0 +1,16 @@
+name: Paquetes de ciudades
+on:
+  push:
+    branches: [datos-colombia]
+    paths: ["paquetes/**"]
+permissions: { contents: write }
+jobs:
+  paquetes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cd paquetes && sha256sum -c SUMAS
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release view ciudades-1 >/dev/null 2>&1 || gh release create ciudades-1 --prerelease --target "$GITHUB_SHA" --title "Ciudades de Colombia" --notes "Mapas y rutas que la app baja al entrar a cada ciudad. Fuentes y licencias en el README de la app."
+          gh release upload ciudades-1 paquetes/*.zip --clobber

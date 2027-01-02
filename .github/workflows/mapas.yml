@@ -2,6 +2,7 @@ name: Datos de Colombia
 on:
   push:
     branches: [datos-colombia]
+    paths-ignore: ["paquetes/**", ".github/**"]
 permissions: { contents: write }
 jobs:
   datos:
