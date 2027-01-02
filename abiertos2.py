@@ -46,6 +46,19 @@ def servicio(n,u):
     if it:intenta(n+' licencia',lambda:guarda(n+'-licencia.json',{k:v for k,v in js('https://www.arcgis.com/sharing/rest/content/items/'+it,{'f':'json'}).items() if k in('title','owner','licenseInfo','accessInformation','description','modified','tags')}) or 1)
     for c in m.get('layers',[])+m.get('tables',[]):intenta(f"{n}-{c['id']} {c['name']}",capa(f"{n}-{c['id']}",u+f"/{c['id']}"))
 
+def soc(i):
+    def f():
+        m=js(f'https://www.datos.gov.co/api/views/{i}.json');F=[];k=0
+        if m.get('blobFilename') or m.get('viewType')=='blobby':
+            b=g(f'https://www.datos.gov.co/api/views/{i}/files/{m["blobId"]}');open(f'sal/abiertos/gov-{i}-{re.sub("[^A-Za-z0-9._-]","_",m.get("blobFilename","a.bin"))}','wb').write(b);n=len(b)
+        else:
+            while 1:
+                a=js(f'https://www.datos.gov.co/resource/{i}.json',{'$limit':50000,'$offset':k});F+=a;k+=len(a)
+                if len(a)<50000 or k>=400000:break
+            n=len(F)
+        guarda(f'gov-{i}.json',dict(nombre=m.get('name'),autor=m.get('attribution'),licencia=m.get('license') or m.get('licenseId'),desc=m.get('description'),adj=[x.get('filename') for x in (m.get('metadata')or{}).get('attachments',[])],filas=F));return n
+    return f
+
 G='https://services9.arcgis.com/8rJ42n9yWry0I4K4/arcgis/rest/services/GTFS/FeatureServer/'
 intenta('cali 7',grande('cali-gtfs-7g',G+'7',False));intenta('cali 5',grande('cali-gtfs-5g',G+'5',False));intenta('cali 6',grande('cali-gtfs-6g',G+'6',False));intenta('cali 8',grande('cali-gtfs-8g',G+'8',False))
 intenta('cali 1',grande('cali-gtfs-1g',G+'1',True))
